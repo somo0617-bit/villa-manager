@@ -5024,8 +5024,8 @@
   }
 
   async function opsDeleteNotice(id) {
-    const ok = await confirmModal(
-    ops.lastOwnWriteAt = Date.now();{ title: '공지 삭제', message: '이 전체 공지를 삭제할까요? 되돌릴 수 없습니다.', okText: '삭제', danger: true });
+    ops.lastOwnWriteAt = Date.now();
+    const ok = await confirmModal({ title: '공지 삭제', message: '이 전체 공지를 삭제할까요? 되돌릴 수 없습니다.', okText: '삭제', danger: true });
     if (!ok) return;
     const r = await sb.from('system_notices').delete().eq('id', id);
     if (r.error) { showToast('삭제 실패: ' + (r.error.message || r.error), 'error'); return; }
