@@ -335,3 +335,376 @@ from pg_tables
 where schemaname = 'public'
   and tablename in ('companies','company_members','buildings','tenants','bills','allocations','settings_meta')
 order by tablename;
+
+
+-- ============================================================
+-- 빌라매니저 v3 — 운영자 콘솔 · 고객센터 · 원격지원
+-- v2 스키마(schema.sql 상단) 실행 후 이어서 실행합니다. (여러 번 실행해도 안전)
+-- ============================================================
+
+-- ---------- 0. companies 확장 ----------
+alter table public.companies add column if not exists plan text not null default 'trial';
+alter table public.companies add column if not exists status text not null default 'active';
+alter table public.companies add column if not exists expires_at timestamptz;
+alter table public.companies add column if not exists remote_support_enabled boolean not null default false;
+alter table public.companies add column if not exists contact_phone text not null default '';
+alter table public.companies add column if not exists admin_memo text not null default '';
+
+update public.companies set expires_at = now() + interval '14 days' where expires_at is null;
+alter table public.companies alter column expires_at set default (now() + interval '14 days');
+alter table public.companies alter column expires_at set not null;
+
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'companies_plan_chk') then
+    alter table public.companies add constraint companies_plan_chk check (plan in ('trial','lite','pro','enterprise'));
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'companies_status_chk') then
+    alter table public.companies add constraint companies_status_chk check (status in ('active','suspended','expired'));
+  end if;
+end $$;
+
+-- ---------- 1. super_admins ----------
+create table if not exists public.super_admins (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  email text not null default '',
+  role text not null default 'owner',
+  created_at timestamptz not null default now()
+);
+alter table public.super_admins enable row level security;
+drop policy if exists vm_super_admins_select_self on public.super_admins;
+create policy vm_super_admins_select_self on public.super_admins
+  for select to authenticated using (user_id = auth.uid());
+
+create or replace function public.is_super_admin()
+returns boolean
+language sql
+security definer
+set search_path = public, pg_temp
+stable
+as $$
+  select exists (select 1 from public.super_admins sa where sa.user_id = auth.uid());
+$$;
+
+create or replace function public.company_remote_enabled(cid uuid)
+returns boolean
+language sql
+security definer
+set search_path = public, pg_temp
+stable
+as $$
+  select exists (select 1 from public.companies c where c.id = cid and c.remote_support_enabled = true);
+$$;
+
+-- ---------- 2. support_tickets ----------
+create table if not exists public.support_tickets (
+  id uuid primary key default gen_random_uuid(),
+  company_id uuid not null references public.companies(id) on delete cascade,
+  user_id uuid references auth.users(id) on delete set null,
+  contact_email text not null default '',
+  category text not null default 'usage',
+  title text not null,
+  message text not null default '',
+  status text not null default 'open',
+  admin_reply text,
+  replied_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists idx_support_tickets_company on public.support_tickets(company_id);
+create index if not exists idx_support_tickets_status on public.support_tickets(status);
+
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'support_tickets_status_chk') then
+    alter table public.support_tickets add constraint support_tickets_status_chk check (status in ('open','in_progress','resolved'));
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'support_tickets_category_chk') then
+    alter table public.support_tickets add constraint support_tickets_category_chk check (category in ('usage','excel','billing','feature','payment'));
+  end if;
+end $$;
+
+alter table public.support_tickets enable row level security;
+
+drop policy if exists vm_tickets_select on public.support_tickets;
+create policy vm_tickets_select on public.support_tickets
+  for select to authenticated
+  using (public.is_company_member(company_id) or public.is_super_admin());
+
+drop policy if exists vm_tickets_insert on public.support_tickets;
+create policy vm_tickets_insert on public.support_tickets
+  for insert to authenticated
+  with check (public.is_company_member(company_id) and user_id = auth.uid() and status = 'open' and admin_reply is null);
+
+drop policy if exists vm_tickets_update_admin on public.support_tickets;
+create policy vm_tickets_update_admin on public.support_tickets
+  for update to authenticated
+  using (public.is_super_admin())
+  with check (public.is_super_admin());
+
+drop policy if exists vm_tickets_delete_admin on public.support_tickets;
+create policy vm_tickets_delete_admin on public.support_tickets
+  for delete to authenticated
+  using (public.is_super_admin());
+
+-- ---------- 3. system_notices ----------
+create table if not exists public.system_notices (
+  id uuid primary key default gen_random_uuid(),
+  title text not null,
+  content text not null default '',
+  level text not null default 'info',
+  is_active boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'system_notices_level_chk') then
+    alter table public.system_notices add constraint system_notices_level_chk check (level in ('info','warning'));
+  end if;
+end $$;
+
+alter table public.system_notices enable row level security;
+
+drop policy if exists vm_notices_select on public.system_notices;
+create policy vm_notices_select on public.system_notices
+  for select to authenticated
+  using (is_active or public.is_super_admin());
+
+drop policy if exists vm_notices_insert_admin on public.system_notices;
+create policy vm_notices_insert_admin on public.system_notices
+  for insert to authenticated with check (public.is_super_admin());
+
+drop policy if exists vm_notices_update_admin on public.system_notices;
+create policy vm_notices_update_admin on public.system_notices
+  for update to authenticated using (public.is_super_admin()) with check (public.is_super_admin());
+
+drop policy if exists vm_notices_delete_admin on public.system_notices;
+create policy vm_notices_delete_admin on public.system_notices
+  for delete to authenticated using (public.is_super_admin());
+
+-- ---------- 4. updated_at 트리거 ----------
+do $$
+declare t text;
+begin
+  foreach t in array array['support_tickets', 'system_notices'] loop
+    execute format('drop trigger if exists trg_vm_touch_%I on public.%I', t, t);
+    execute format('create trigger trg_vm_touch_%I before update on public.%I for each row execute function public.vm_touch_updated_at()', t, t);
+  end loop;
+end $$;
+
+-- ---------- 5. companies RLS · 보호 컬럼 가드 ----------
+drop policy if exists vm_companies_select on public.companies;
+create policy vm_companies_select on public.companies
+  for select to authenticated
+  using (public.is_company_member(id) or owner_id = auth.uid() or public.is_super_admin());
+
+drop policy if exists vm_companies_update on public.companies;
+create policy vm_companies_update on public.companies
+  for update to authenticated
+  using (public.is_company_member(id) or public.is_super_admin())
+  with check (public.is_company_member(id) or public.is_super_admin());
+
+drop policy if exists vm_companies_delete on public.companies;
+create policy vm_companies_delete on public.companies
+  for delete to authenticated
+  using (owner_id = auth.uid() or public.is_super_admin());
+
+create or replace function public.vm_guard_company_columns()
+returns trigger
+language plpgsql
+set search_path = public, pg_temp
+as $$
+begin
+  if public.is_super_admin() or coalesce(current_setting('vm.internal_company_update', true), '') = '1' then
+    return new;
+  end if;
+  if new.plan is distinct from old.plan
+     or new.status is distinct from old.status
+     or new.expires_at is distinct from old.expires_at
+     or new.remote_support_enabled is distinct from old.remote_support_enabled
+     or new.contact_phone is distinct from old.contact_phone
+     or new.admin_memo is distinct from old.admin_memo
+     or new.owner_id is distinct from old.owner_id
+     or new.invite_code is distinct from old.invite_code
+     or new.created_at is distinct from old.created_at then
+    raise exception 'ADMIN_ONLY_FIELD';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_vm_guard_company on public.companies;
+create trigger trg_vm_guard_company before update on public.companies
+  for each row execute function public.vm_guard_company_columns();
+
+-- ---------- 6. 업체 데이터 테이블 — 원격지원 허용 시에만 운영자 접근 ----------
+do $$
+declare t text;
+begin
+  foreach t in array array['buildings', 'tenants', 'bills', 'allocations', 'settings_meta'] loop
+    execute format('drop policy if exists vm_all_%I on public.%I', t, t);
+    execute format('create policy vm_all_%I on public.%I for all to authenticated using (public.is_company_member(company_id) or (public.is_super_admin() and public.company_remote_enabled(company_id))) with check (public.is_company_member(company_id) or (public.is_super_admin() and public.company_remote_enabled(company_id)))', t, t);
+  end loop;
+end $$;
+
+-- ---------- 7. RPC ----------
+-- 7-1) 업체 관리자: 원격지원 허용 ON/OFF
+create or replace function public.set_company_remote_support(p_company_id uuid, p_enabled boolean)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_role text;
+  v_val boolean;
+begin
+  if auth.uid() is null then raise exception 'NOT_AUTHENTICATED'; end if;
+  select role into v_role from public.company_members m where m.company_id = p_company_id and m.user_id = auth.uid();
+  if v_role is null then raise exception 'NOT_COMPANY_MEMBER'; end if;
+  if v_role <> 'owner' then raise exception 'OWNER_ONLY'; end if;
+  perform set_config('vm.internal_company_update', '1', true);
+  update public.companies set remote_support_enabled = coalesce(p_enabled, false) where id = p_company_id returning remote_support_enabled into v_val;
+  perform set_config('vm.internal_company_update', '', true);
+  if v_val is null then raise exception 'COMPANY_NOT_FOUND'; end if;
+  return v_val;
+end;
+$$;
+
+-- 7-2) 운영자: 업체별 관리 (요금제·상태·만료일·원격지원·연락처·메모)
+create or replace function public.admin_update_company(
+  p_company_id uuid,
+  p_plan text default null,
+  p_status text default null,
+  p_expires_at timestamptz default null,
+  p_remote_support_enabled boolean default null,
+  p_contact_phone text default null,
+  p_admin_memo text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_row public.companies;
+begin
+  if not public.is_super_admin() then raise exception 'NOT_SUPER_ADMIN'; end if;
+  if p_plan is not null and p_plan not in ('trial','lite','pro','enterprise') then raise exception 'INVALID_PLAN'; end if;
+  if p_status is not null and p_status not in ('active','suspended','expired') then raise exception 'INVALID_STATUS'; end if;
+  update public.companies set
+    plan = coalesce(p_plan, plan),
+    status = coalesce(p_status, status),
+    expires_at = coalesce(p_expires_at, expires_at),
+    remote_support_enabled = coalesce(p_remote_support_enabled, remote_support_enabled),
+    contact_phone = coalesce(p_contact_phone, contact_phone),
+    admin_memo = coalesce(p_admin_memo, admin_memo)
+  where id = p_company_id
+  returning * into v_row;
+  if not found then raise exception 'COMPANY_NOT_FOUND'; end if;
+  return jsonb_build_object(
+    'id', v_row.id, 'name', v_row.name, 'plan', v_row.plan, 'status', v_row.status,
+    'expires_at', v_row.expires_at, 'remote_support_enabled', v_row.remote_support_enabled,
+    'contact_phone', v_row.contact_phone, 'admin_memo', v_row.admin_memo
+  );
+end;
+$$;
+
+-- 7-3) 운영자: 업체별 현황 목록 (세대수 · 고지서 수 등 집계 포함)
+create or replace function public.admin_company_overview()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+stable
+as $$
+declare
+  v jsonb;
+begin
+  if not public.is_super_admin() then raise exception 'NOT_SUPER_ADMIN'; end if;
+  select coalesce(jsonb_agg(to_jsonb(x) order by x.created_at desc), '[]'::jsonb) into v
+  from (
+    select c.id, c.name, c.invite_code, c.plan, c.status, c.expires_at, c.remote_support_enabled,
+           c.contact_phone, c.admin_memo, c.phone, c.created_at,
+           (select u.email from auth.users u where u.id = c.owner_id) as owner_email,
+           (select count(*) from public.company_members m where m.company_id = c.id)::int as member_count,
+           (select count(*) from public.buildings b where b.company_id = c.id)::int as building_count,
+           (select count(*) from public.tenants t where t.company_id = c.id and t.status <> '퇴실')::int as unit_count,
+           (select count(*) from public.bills b where b.company_id = c.id)::int as bill_count,
+           (select count(*) from public.support_tickets st where st.company_id = c.id and st.status <> 'resolved')::int as open_ticket_count
+    from public.companies c
+  ) x;
+  return v;
+end;
+$$;
+
+-- 7-4) 운영자: 대시보드 요약 수치
+create or replace function public.admin_dashboard_stats()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+stable
+as $$
+declare
+  v jsonb;
+begin
+  if not public.is_super_admin() then raise exception 'NOT_SUPER_ADMIN'; end if;
+  select jsonb_build_object(
+    'total_companies', count(*),
+    'active_companies', count(*) filter (where c.status = 'active'),
+    'suspended_companies', count(*) filter (where c.status = 'suspended'),
+    'expired_companies', count(*) filter (where c.status = 'expired'),
+    'trial_companies', count(*) filter (where c.plan = 'trial'),
+    'paid_companies', count(*) filter (where c.plan <> 'trial'),
+    'remote_enabled', count(*) filter (where c.remote_support_enabled),
+    'total_units', (select count(*) from public.tenants t where t.status <> '퇴실'),
+    'total_bills', (select count(*) from public.bills b),
+    'open_tickets', (select count(*) from public.support_tickets st where st.status = 'open'),
+    'in_progress_tickets', (select count(*) from public.support_tickets st where st.status = 'in_progress'),
+    'resolved_tickets', (select count(*) from public.support_tickets st where st.status = 'resolved')
+  ) into v
+  from public.companies c;
+  return v;
+end;
+$$;
+
+-- ---------- 8. 권한 ----------
+revoke all on public.super_admins, public.support_tickets, public.system_notices from anon;
+grant select on public.super_admins to authenticated;
+grant select, insert, update, delete on public.support_tickets, public.system_notices to authenticated;
+
+revoke all on function public.is_super_admin() from public;
+revoke all on function public.company_remote_enabled(uuid) from public;
+revoke all on function public.set_company_remote_support(uuid, boolean) from public;
+revoke all on function public.admin_update_company(uuid, text, text, timestamptz, boolean, text, text) from public;
+revoke all on function public.admin_company_overview() from public;
+revoke all on function public.admin_dashboard_stats() from public;
+grant execute on function public.is_super_admin() to authenticated;
+grant execute on function public.company_remote_enabled(uuid) to authenticated;
+grant execute on function public.set_company_remote_support(uuid, boolean) to authenticated;
+grant execute on function public.admin_update_company(uuid, text, text, timestamptz, boolean, text, text) to authenticated;
+grant execute on function public.admin_company_overview() to authenticated;
+grant execute on function public.admin_dashboard_stats() to authenticated;
+
+-- ---------- 9. 실시간 동기화 ----------
+do $$
+declare t text;
+begin
+  foreach t in array array['support_tickets', 'system_notices'] loop
+    execute format('alter table public.%I replica identity full', t);
+    begin
+      execute format('alter publication supabase_realtime add table public.%I', t);
+    exception when duplicate_object then null;
+    end;
+  end loop;
+end $$;
+
+-- ---------- 10. 확인 ----------
+select tablename, rowsecurity
+from pg_tables
+where schemaname = 'public'
+  and tablename in ('companies','company_members','buildings','tenants','bills','allocations','settings_meta','super_admins','support_tickets','system_notices')
+order by tablename;

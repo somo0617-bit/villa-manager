@@ -27,9 +27,23 @@
     status: 'idle',        // idle | syncing | synced | error
     error: '', lastSyncAt: null, lastSynced: null,
     syncing: false, syncQueued: false, syncTimer: null, retryTimer: null, retryDelay: 4000,
-    remoteTimer: null, lastOwnWriteAt: 0, pullSeq: 0, channel: null, ready: false, errorToastShown: false
+    remoteTimer: null, lastOwnWriteAt: 0, pullSeq: 0, channel: null, ready: false, errorToastShown: false,
+    remoteAsAdmin: false, notices: [], tickets: [], ticketTimer: null, noticeTimer: null
   };
   const landing = { tab: 'login', busy: false, notice: '' };
+
+  /* 운영자 콘솔(?admin=1) 상태 */
+  const ops = {
+    user: null, email: '', busy: false, tab: 'overview', stats: null, companies: [], tickets: [], notices: [],
+    companySearch: '', companyFilter: 'all', ticketFilter: 'all', editingTicketId: null,
+    channel: null, refreshTimer: null, error: ''
+  };
+
+  const PLAN_LABEL = { trial: '체험판', lite: '라이트', pro: '프로', enterprise: '엔터프라이즈' };
+  const COMPANY_STATUS_LABEL = { active: '이용중', suspended: '일시정지', expired: '기간 만료' };
+  const TICKET_STATUS_LABEL = { open: '대기중', in_progress: '처리중', resolved: '완료' };
+  const TICKET_STATUS_CLASS = { open: 'amber', in_progress: 'blue', resolved: 'green' };
+  const TICKET_CATEGORY_LABEL = { usage: '사용 문의', excel: '엑셀 이관 오류', billing: '고지서·정산', feature: '기능 요청', payment: '결제·구독' };
 
   /* ============================================================
      1. 상수 · 유틸
@@ -824,15 +838,19 @@
       return;
     }
     cloudInitClient();
+    const isOps = params.get('admin') === '1';
     if (sb) {
       sb.auth.getSession().then(function (res) {
         const sess = res && res.data && res.data.session;
+        if (isOps) { bootOps(sess); return; }
         if (sess && sess.user) cloudResume(sess);
         else showLanding();
       }).catch(function (err) {
         console.warn('세션 확인 실패', err);
-        showLanding();
+        if (isOps) showOpsLogin(); else showLanding();
       });
+    } else if (isOps) {
+      showOpsLogin('서버 설정을 불러오지 못했습니다.');
     } else {
       showLanding();
     }
@@ -1002,7 +1020,7 @@
             '</div>' +
           '</section>' +
         '</main>' +
-        '<footer class="landing-foot">빌라매니저 — 다가구 주택관리 &amp; 스마트 고지서 · 정식 클라우드판</footer>' +
+        '<footer class="landing-foot">빌라매니저 — 다가구 주택관리 &amp; 스마트 고지서 · 정식 클라우드판<a class="landing-ops-link" href="?admin=1">🛠️ 운영자 콘솔</a></footer>' +
       '</div>';
 
     lr.querySelectorAll('[data-auth-tab]').forEach(function (b) {
@@ -1167,8 +1185,12 @@
 
   async function cloudEnter(cid, opts) {
     appMode = 'cloud';
+    cloud.remoteAsAdmin = false;
     cloud.companyId = cid;
     cloud.ready = false;
+    const opsR = document.getElementById('opsRoot');
+    if (opsR) opsR.hidden = true;
+    opsUnsubscribe();
     try { localStorage.setItem(CLOUD_COMPANY_KEY, cid); } catch (e) { /* noop */ }
     const m = (cloud.memberships || []).find(function (x) { return x.company_id === cid; });
     cloud.role = m ? m.role : 'member';
@@ -1191,9 +1213,13 @@
       return;
     }
     cloud.ready = true;
+    await loadActiveNotices();
+    await loadSupportTickets();
     resetUiForState();
-    const created = ensureBillsForMonth(currentYm());
-    if (created) save();
+    if (!companyBlocked()) {
+      const created = ensureBillsForMonth(currentYm());
+      if (created) save();
+    }
     updateModeChrome();
     cloudSubscribe();
     render();
@@ -1498,6 +1524,8 @@
     if (sb && cloud.channel) { try { sb.removeChannel(cloud.channel); } catch (e) { /* noop */ } }
     cloud.channel = null;
     clearTimeout(cloud.remoteTimer);
+    clearTimeout(cloud.ticketTimer);
+    clearTimeout(cloud.noticeTimer);
   }
 
   function cloudSubscribe() {
@@ -1509,7 +1537,30 @@
       ch = ch.on('postgres_changes', { event: '*', schema: 'public', table: tb, filter: 'company_id=eq.' + cid }, cloudOnRemote);
     });
     ch = ch.on('postgres_changes', { event: '*', schema: 'public', table: 'companies', filter: 'id=eq.' + cid }, cloudOnRemote);
+    ch = ch.on('postgres_changes', { event: '*', schema: 'public', table: 'support_tickets', filter: 'company_id=eq.' + cid }, cloudOnTicketRemote);
+    ch = ch.on('postgres_changes', { event: '*', schema: 'public', table: 'system_notices' }, cloudOnNoticeRemote);
     cloud.channel = ch.subscribe();
+  }
+
+  function cloudOnTicketRemote() {
+    if (appMode !== 'cloud' || !cloud.ready) return;
+    clearTimeout(cloud.ticketTimer);
+    cloud.ticketTimer = setTimeout(async function () {
+      await loadSupportTickets();
+      const box = document.getElementById('supportTicketList');
+      if (box) box.innerHTML = supportTicketListHtml();
+      const cnt = document.getElementById('supportTicketCount');
+      if (cnt) cnt.textContent = String((cloud.tickets || []).length);
+    }, 350);
+  }
+
+  function cloudOnNoticeRemote() {
+    if (appMode !== 'cloud' || !cloud.ready) return;
+    clearTimeout(cloud.noticeTimer);
+    cloud.noticeTimer = setTimeout(async function () {
+      await loadActiveNotices();
+      if (ui.tab === 'dashboard' && !cloud.remoteAsAdmin) render();
+    }, 350);
   }
 
   function cloudOnRemote() {
@@ -1529,7 +1580,11 @@
   function cloudUpdateBadge() {
     const el = document.getElementById('modeBadge');
     if (!el) return;
-    if (appMode === 'cloud') {
+    if (appMode === 'cloud' && cloud.remoteAsAdmin) {
+      el.className = 'mode-badge remote';
+      el.textContent = '🛠️ 원격지원 모드 · 실시간 동기화';
+      el.title = '운영자가 업체의 원격지원 허용 하에 점검 중입니다.';
+    } else if (appMode === 'cloud') {
       el.className = 'mode-badge cloud ' + (cloud.status || 'idle');
       el.textContent = cloud.status === 'syncing' ? '☁️ 클라우드 정식판 · 동기화 중…'
         : cloud.status === 'error' ? '☁️ 클라우드 정식판 · 동기화 오류'
@@ -1549,22 +1604,40 @@
   function updateModeChrome() {
     const cloudOn = appMode === 'cloud';
     const demoOn = appMode === 'demo';
+    const remote = cloudOn && !!cloud.remoteAsAdmin;
     cloudUpdateBadge();
     const sw = document.getElementById('companySwitchBtn');
-    if (sw) sw.hidden = !cloudOn;
+    if (sw) sw.hidden = !cloudOn || remote;
     const lo = document.getElementById('logoutBtn');
-    if (lo) lo.hidden = !cloudOn;
+    if (lo) lo.hidden = !cloudOn || remote;
     const cl = document.getElementById('cloudLoginBtn');
     if (cl) cl.hidden = !demoOn;
+    renderRemoteBanner();
     const sn = document.getElementById('sidebarNoteText');
     if (sn) {
-      sn.innerHTML = cloudOn
-        ? '☁️ 업체 클라우드 DB에 자동 저장·동기화됩니다.<br>다른 PC·스마트폰에서 같은 계정으로 로그인하면 그대로 보입니다.'
-        : '데이터는 이 브라우저에만 저장됩니다.<br>엑셀·JSON으로 언제든 백업하세요.';
+      sn.innerHTML = remote
+        ? '🛠️ 운영자 원격지원 모드입니다.<br>업체가 원격지원을 끄면 이 화면의 데이터 접근도 즉시 차단됩니다.'
+        : cloudOn
+          ? '☁️ 업체 클라우드 DB에 자동 저장·동기화됩니다.<br>다른 PC·스마트폰에서 같은 계정으로 로그인하면 그대로 보입니다.'
+          : '데이터는 이 브라우저에만 저장됩니다.<br>엑셀·JSON으로 언제든 백업하세요.';
     }
     const nb = document.getElementById('sidebarNoteBadge');
-    if (nb) nb.textContent = cloudOn ? '☁️ 클라우드 동기화' : '데모 · 서버비 0원';
+    if (nb) nb.textContent = remote ? '🛠️ 원격지원' : cloudOn ? '☁️ 클라우드 동기화' : '데모 · 서버비 0원';
     renderUiLight();
+  }
+
+  function renderRemoteBanner() {
+    const el = document.getElementById('remoteBanner');
+    if (!el) return;
+    const on = appMode === 'cloud' && cloud.remoteAsAdmin && cloud.company;
+    if (!on) { el.hidden = true; el.innerHTML = ''; return; }
+    el.hidden = false;
+    el.innerHTML = '<span class="rb-tag">🛠️ 원격지원 모드</span>' +
+      '<b>' + esc(cloud.company.name || '업체') + '</b>' +
+      '<span class="rb-note">운영자가 이 업체 데이터를 점검·수정 중입니다 (업체 원격지원 허용 상태)</span>' +
+      '<button type="button" class="btn sm" id="remoteExitBtn">← 운영자 콘솔로 돌아가기</button>';
+    const b = el.querySelector('#remoteExitBtn');
+    if (b) b.addEventListener('click', exitRemoteSupport);
   }
 
   /* ---------- 업체 전환 · 로그아웃 ---------- */
@@ -1631,6 +1704,7 @@
 
   async function cloudLogout() {
     if (appMode !== 'cloud') return;
+    if (cloud.remoteAsAdmin) { await exitRemoteSupport(); return; }
     const ok = await confirmModal({
       title: '로그아웃',
       message: '이 브라우저에서 로그아웃할까요?<br>클라우드에 저장된 데이터는 그대로 남아 있어 다시 로그인하면 그대로 불러옵니다.',
@@ -1663,6 +1737,7 @@
     tenants: '세입자 · 호실 관리',
     billing: '관리비 정산 · 수납',
     excel: '엑셀 가져오기 · 백업',
+    support: '고객센터 · 원격지원',
     settings: '업체 설정'
   };
 
@@ -1677,6 +1752,10 @@
     if (appMode === 'cloud') renderUiLight();
 
     const view = document.getElementById('view');
+    if (appMode === 'cloud' && companyBlocked() && ui.tab !== 'support') {
+      view.innerHTML = renderBlockedScreen();
+      return;
+    }
     if (ui.tab === 'dashboard') {
       view.innerHTML = renderDashboard();
     } else if (ui.tab === 'tenants') {
@@ -1685,6 +1764,8 @@
       view.innerHTML = renderBilling();
     } else if (ui.tab === 'excel') {
       renderExcelTab();
+    } else if (ui.tab === 'support') {
+      view.innerHTML = renderSupport();
     } else if (ui.tab === 'settings') {
       view.innerHTML = renderSettings();
     }
@@ -1741,7 +1822,8 @@
         return billTotal(b.bill) - billTotal(a.bill);
       });
 
-    let html = '' +
+    let html = renderNoticeBanners();
+    html += '' +
       '<div class="page-head">' +
         '<div><h2>' + esc(state.settings.companyName || '관리업체') + ' · ' + ymLabel(ym) + ' 관리비 현황</h2>' +
         '<p class="sub">청구·수납 현황을 한눈에 보고, 수납이 필요한 세대에 스마트 고지서를 바로 보내세요.</p></div>' +
@@ -4080,7 +4162,7 @@
     const cloudCard = cloudOn ? (
       '<div class="card cloud-info-card">' +
         '<div class="card-head"><div><h3>☁️ 클라우드 · 직원 초대</h3><p class="sub">다른 직원이 아래 초대 코드로 합류하면 같은 업체 데이터를 함께 사용합니다.</p></div>' +
-          '<span class="pill blue">' + (state.meta && state.meta.role === 'owner' ? '대표 계정' : '직원 계정') + '</span></div>' +
+          '<span class="pill blue">' + (state.meta && state.meta.role === 'owner' ? '대표 계정' : (isRemoteMode() ? '🛠️ 운영자 원격지원' : '직원 계정')) + '</span></div>' +
         '<div class="invite-box"><div><span class="small muted">직원 초대 코드 (8자리)</span><b id="inviteCodeText">' + esc((state.meta && state.meta.inviteCode) || '--------') + '</b></div>' +
           '<button type="button" class="btn primary sm" data-action="copy-invite">코드 복사</button></div>' +
         '<div class="cloud-meta">' +
@@ -4089,8 +4171,8 @@
         '</div>' +
         '<div class="btn-row">' +
           '<button type="button" class="btn sm" data-action="sync-now">🔄 지금 동기화</button>' +
-          '<button type="button" class="btn sm" data-action="open-switch">🏢 업체 전환 / 새 업체</button>' +
-          '<button type="button" class="btn sm danger-ghost" data-action="cloud-logout">로그아웃</button>' +
+          (isRemoteMode() ? '' : '<button type="button" class="btn sm" data-action="open-switch">🏢 업체 전환 / 새 업체</button>' +
+          '<button type="button" class="btn sm danger-ghost" data-action="cloud-logout">로그아웃</button>') +
         '</div>' +
       '</div>') : '';
     return '' +
@@ -4129,7 +4211,7 @@
             '</div>' +
             '<p class="small muted" style="margin-top:10px">현재: 건물 ' + state.buildings.length + '동 · 세입자 ' + state.tenants.length + '명 · 청구 기록 ' + Object.keys(state.bills).length + '건</p>' +
           '</div>')) +
-          (cloudOn ? (
+          (cloudOn && !isRemoteMode() ? (
           '<div class="card">' +
             '<h3>데이터 정리</h3>' +
             '<p class="sub">이 업체의 모든 건물·세입자·청구 기록을 지워 <b>빈 업체 상태</b>로 만듭니다. 업체 설정과 초대 코드는 유지되며, 클라우드에서도 삭제됩니다.</p>' +
@@ -4225,6 +4307,7 @@
   }
 
   function askResetAll() {
+    if (isRemoteMode()) { showToast('원격지원 모드에서는 전체 초기화를 실행할 수 없습니다.', 'error'); return; }
     confirmModal({
       title: '전체 데이터 초기화',
       message: '모든 건물·세입자·청구 기록이 삭제되어 <b>내 데이터만 쓰는 빈 상태</b>가 됩니다.<br>업체 설정은 유지되며, 되돌릴 수 없습니다. 계속할까요?',
@@ -4239,6 +4322,778 @@
       showToast('모든 데이터를 초기화했습니다. 이제 내 데이터만으로 시작합니다.');
     });
   }
+
+  /* ============================================================
+     12-B. 고객센터 · 원격지원 · 운영자 콘솔 (v3)
+     ============================================================ */
+  function kstYmd(iso) {
+    if (!iso) return '';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(String(iso))) return String(iso);
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    const k = new Date(d.getTime() + 9 * 3600 * 1000);
+    return k.getUTCFullYear() + '-' + pad2(k.getUTCMonth() + 1) + '-' + pad2(k.getUTCDate());
+  }
+  function kstDateTime(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    const k = new Date(d.getTime() + 9 * 3600 * 1000);
+    return k.getUTCFullYear() + '.' + pad2(k.getUTCMonth() + 1) + '.' + pad2(k.getUTCDate()) + ' ' + pad2(k.getUTCHours()) + ':' + pad2(k.getUTCMinutes());
+  }
+  function isRemoteMode() { return appMode === 'cloud' && !!cloud.remoteAsAdmin; }
+  function companyBlocked() {
+    return appMode === 'cloud' && !!(cloud.company && (cloud.company.status === 'suspended' || cloud.company.status === 'expired'));
+  }
+
+  async function loadActiveNotices() {
+    if (!sb) { cloud.notices = []; return; }
+    try {
+      const r = await sb.from('system_notices').select('id, title, content, level, is_active, created_at').eq('is_active', true).order('created_at', { ascending: false });
+      if (r.error) throw r.error;
+      cloud.notices = r.data || [];
+    } catch (e) {
+      console.warn('전체 공지 조회 실패', e);
+      cloud.notices = [];
+    }
+  }
+
+  async function loadSupportTickets() {
+    if (!sb || !cloud.companyId) { cloud.tickets = []; return; }
+    try {
+      const r = await sb.from('support_tickets').select('*').eq('company_id', cloud.companyId).order('created_at', { ascending: false });
+      if (r.error) throw r.error;
+      cloud.tickets = r.data || [];
+    } catch (e) {
+      console.warn('문의 내역 조회 실패', e);
+      cloud.tickets = [];
+    }
+  }
+
+  function renderNoticeBanners() {
+    if (!isCloud() || !cloud.notices || !cloud.notices.length) return '';
+    return cloud.notices.map(function (n) {
+      const warn = n.level === 'warning';
+      return '<div class="notice-banner' + (warn ? ' warning' : '') + '" data-notice-id="' + esc(n.id) + '">' +
+        '<span class="notice-ico">' + (warn ? '⚠️' : '📢') + '</span>' +
+        '<div class="notice-main"><b>' + esc(n.title || '') + '</b>' + (n.content ? '<p>' + esc(n.content) + '</p>' : '') + '</div>' +
+        '<span class="notice-date">' + esc(kstYmd(n.created_at)) + '</span>' +
+      '</div>';
+    }).join('');
+  }
+
+  function supportTicketListHtml() {
+    const list = cloud.tickets || [];
+    if (!list.length) return '<div class="empty-inline">아직 접수한 문의가 없습니다. 궁금한 점이나 오류가 있으면 왼쪽에서 접수해 주세요.</div>';
+    return list.map(function (t) {
+      const st = t.status || 'open';
+      return '<div class="ticket-item' + (st === 'resolved' ? ' resolved' : '') + '" data-ticket-id="' + esc(t.id) + '">' +
+        '<div class="ticket-top">' +
+          '<span class="badge ' + (TICKET_STATUS_CLASS[st] || 'gray') + '">' + esc(TICKET_STATUS_LABEL[st] || st) + '</span>' +
+          '<span class="pill gray">' + esc(TICKET_CATEGORY_LABEL[t.category] || t.category || '') + '</span>' +
+          '<span class="ticket-date">' + esc(kstYmd(t.created_at)) + '</span>' +
+        '</div>' +
+        '<div class="ticket-title">' + esc(t.title || '') + '</div>' +
+        '<div class="ticket-msg">' + esc(t.message || '') + '</div>' +
+        (t.admin_reply
+          ? '<div class="ticket-reply"><div class="tr-head">🛠️ 운영자 답변<span>' + esc(kstYmd(t.replied_at)) + '</span></div><p>' + esc(t.admin_reply) + '</p></div>'
+          : '<div class="ticket-wait">⏳ 운영자가 확인 중입니다. 답변이 등록되면 여기에 바로 표시됩니다.</div>') +
+      '</div>';
+    }).join('');
+  }
+
+  function renderBlockedScreen() {
+    const co = cloud.company || {};
+    const status = co.status === 'suspended' ? 'suspended' : 'expired';
+    const expYmd = kstYmd(co.expires_at);
+    const suspended = status === 'suspended';
+    return '<div class="blocked-wrap"><div class="blocked-card">' +
+      '<div class="blocked-ico">' + (suspended ? '⏸️' : '⏰') + '</div>' +
+      '<h2>' + (suspended ? '이용이 일시정지되었습니다' : '이용 기간이 만료되었습니다') + '</h2>' +
+      '<p>' + (suspended
+        ? '이 업체의 이용이 일시정지되어 현재 작업 화면을 열 수 없습니다.<br>사유가 궁금하거나 재개를 원하시면 고객센터에서 문의해 주세요.'
+        : '이 업체의 이용 기간이 만료되어 현재 작업 화면을 열 수 없습니다.<br>이용 연장이나 문의는 고객센터에서 남겨 주세요.') + '</p>' +
+      '<div class="blocked-meta">' +
+        '<div><span>업체</span><b>' + esc(co.name || '') + '</b></div>' +
+        '<div><span>요금제</span><b>' + esc(PLAN_LABEL[co.plan || 'trial'] || '') + '</b></div>' +
+        '<div><span>이용 만료일</span><b>' + esc(expYmd || '-') + '</b></div>' +
+      '</div>' +
+      '<div class="btn-row">' +
+        '<button type="button" class="btn primary" data-action="goto-tab" data-tab="support">💬 고객센터에서 문의하기</button>' +
+        '<button type="button" class="btn" data-action="cloud-logout">로그아웃</button>' +
+      '</div>' +
+    '</div></div>';
+  }
+
+  function renderSupport() {
+    if (!isCloud()) {
+      return '<div class="page-head"><div><h2>고객센터 · 원격지원</h2><p class="sub">문의 접수와 원격지원 허용은 클라우드 정식판(업체 로그인)에서 이용할 수 있습니다.</p></div></div>' +
+        '<div class="card empty-card"><div class="empty-ico">💬</div><h3>클라우드 정식판 전용 기능입니다</h3>' +
+        '<p>지금은 데모 체험 모드입니다. 업체 계정으로 로그인하면 문의 접수 · 운영자 답변 확인 · 원격지원 허용을 사용할 수 있습니다.</p>' +
+        '<button type="button" class="btn primary" data-action="go-cloud-login">☁️ 정식판 로그인 화면으로</button></div>';
+    }
+    const co = cloud.company || {};
+    const plan = co.plan || 'trial';
+    const status = co.status || 'active';
+    const expYmd = kstYmd(co.expires_at);
+    const dd = expYmd ? daysBetween(todayYMD(), expYmd) : null;
+    const ddayText = dd == null ? '' : (dd > 0 ? 'D-' + dd : dd === 0 ? 'D-DAY' : (-dd) + '일 경과');
+    const remoteOn = !!co.remote_support_enabled;
+    const isOwner = cloud.role === 'owner';
+    const tickets = cloud.tickets || [];
+    return '' +
+      '<div class="page-head">' +
+        '<div><h2>고객센터 · 원격지원</h2><p class="sub">이용 중 불편한 점을 접수하면 운영자가 답변합니다. 운영자에게 데이터 점검을 허용할 때만 아래 원격지원 스위치를 켜 주세요.</p></div>' +
+        '<div class="head-actions"><span class="badge ' + (status === 'active' ? 'green' : status === 'suspended' ? 'amber' : 'red') + '">' + esc(COMPANY_STATUS_LABEL[status] || status) + '</span></div>' +
+      '</div>' +
+      '<div class="support-grid">' +
+        '<div class="support-col">' +
+          '<div class="card">' +
+            '<div class="card-head"><div><h3>현재 이용 플랜</h3><p class="sub">플랜 변경 · 결제 문의는 아래 문의 접수로 남겨 주세요.</p></div>' +
+              '<span class="pill blue">' + esc(PLAN_LABEL[plan] || plan) + '</span></div>' +
+            '<div class="plan-grid">' +
+              '<div><span>요금제</span><b>' + esc(PLAN_LABEL[plan] || plan) + '</b></div>' +
+              '<div><span>이용 상태</span><b class="st-' + esc(status) + '">' + esc(COMPANY_STATUS_LABEL[status] || status) + '</b></div>' +
+              '<div><span>이용 만료일</span><b>' + esc(expYmd || '-') + (ddayText ? ' <small>(' + esc(ddayText) + ')</small>' : '') + '</b></div>' +
+            '</div>' +
+            '<div class="remote-box' + (remoteOn ? ' on' : '') + '">' +
+              '<div class="remote-info">' +
+                '<b>' + (remoteOn ? '🛠️ 원격지원 허용 중' : '원격지원 꺼짐') + '</b>' +
+                '<p>' + (remoteOn ? '운영자가 현재 업체 데이터를 점검할 수 있습니다. 필요 없으면 스위치를 바로 끄세요 — 끄는 즉시 차단됩니다.' : '운영자는 이 업체의 데이터를 열람·수정할 수 없습니다. 점검이 필요할 때만 켜 주세요.') + '</p>' +
+              '</div>' +
+              '<button type="button" class="remote-toggle' + (remoteOn ? ' on' : '') + '" data-action="toggle-remote" role="switch" aria-checked="' + (remoteOn ? 'true' : 'false') + '" aria-label="원격지원 허용 토글"' + (isOwner ? '' : ' disabled title="대표 계정만 변경할 수 있습니다"') + '><span class="knob"></span><em>' + (remoteOn ? 'ON' : 'OFF') + '</em></button>' +
+            '</div>' +
+            (isOwner ? '' : '<p class="small muted" style="margin-top:8px">원격지원 허용은 업체 대표 계정만 변경할 수 있습니다.</p>') +
+          '</div>' +
+          '<div class="card">' +
+            '<h3>문의 · 오류 신고 접수</h3>' +
+            '<p class="sub">접수된 문의는 운영자 답변과 함께 오른쪽 내역에서 실시간으로 확인할 수 있습니다.</p>' +
+            '<div class="form-grid support-form">' +
+              '<label class="form-field"><span>카테고리</span><select id="ticketCategory" class="input">' +
+                '<option value="usage">사용 문의</option><option value="excel">엑셀 이관 오류</option><option value="billing">고지서·정산</option><option value="feature">기능 요청</option><option value="payment">결제·구독</option>' +
+              '</select></label>' +
+              '<label class="form-field"><span>제목 *</span><input id="ticketTitle" class="input" placeholder="예: 엑셀 이관 중 오류가 납니다"></label>' +
+              '<label class="form-field span2"><span>내용 *</span><textarea id="ticketMessage" class="input" placeholder="어떤 화면에서 어떤 문제가 있었는지 적어 주세요."></textarea></label>' +
+            '</div>' +
+            '<div class="form-actions"><button type="button" class="btn primary" data-action="submit-ticket" id="ticketSubmitBtn">📨 문의 접수</button></div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="support-col">' +
+          '<div class="card">' +
+            '<div class="card-head"><div><h3>내 문의 내역</h3><p class="sub">운영자 답변은 실시간으로 반영됩니다.</p></div>' +
+              '<span class="pill blue">총 <span id="supportTicketCount">' + tickets.length + '</span>건</span></div>' +
+            '<div class="ticket-list" id="supportTicketList">' + supportTicketListHtml() + '</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+  }
+
+  async function submitSupportTicket() {
+    if (!isCloud() || !cloud.companyId) return;
+    const catEl = document.getElementById('ticketCategory');
+    const titleEl = document.getElementById('ticketTitle');
+    const msgEl = document.getElementById('ticketMessage');
+    const category = catEl ? catEl.value : 'usage';
+    const title = titleEl ? titleEl.value.trim() : '';
+    const message = msgEl ? msgEl.value.trim() : '';
+    if (!title) { showToast('문의 제목을 입력해 주세요.', 'error'); if (titleEl) titleEl.focus(); return; }
+    if (!message) { showToast('문의 내용을 입력해 주세요.', 'error'); if (msgEl) msgEl.focus(); return; }
+    const btn = document.getElementById('ticketSubmitBtn');
+    if (btn) btn.disabled = true;
+    const r = await sb.from('support_tickets').insert({
+      company_id: cloud.companyId, user_id: cloud.user.id, contact_email: cloud.email || '',
+      category: category, title: title, message: message, status: 'open'
+    }).select('*').single();
+    if (btn) btn.disabled = false;
+    if (r.error) { console.error(r.error); showToast('문의 접수 실패: ' + (r.error.message || r.error), 'error'); return; }
+    if (titleEl) titleEl.value = '';
+    if (msgEl) msgEl.value = '';
+    await loadSupportTickets();
+    render();
+    showToast('문의가 접수되었습니다. 운영자 답변은 이 화면에서 바로 확인할 수 있습니다.', 'success');
+  }
+
+  async function toggleRemoteSupport() {
+    if (!isCloud() || !cloud.company) return;
+    if (cloud.role !== 'owner') { showToast('원격지원 허용은 업체 대표 계정만 변경할 수 있습니다.', 'error'); return; }
+    const next = !cloud.company.remote_support_enabled;
+    if (next) {
+      const ok = await confirmModal({
+        title: '원격지원 허용',
+        message: '운영자가 <b>이 업체의 세입자 · 고지서 · 설정 데이터를 열람·수정</b>할 수 있게 허용합니다.<br>점검이 끝나면 스위치를 다시 끄면 즉시 차단됩니다. 허용할까요?',
+        okText: '허용하기'
+      });
+      if (!ok) return;
+    }
+    const r = await sb.rpc('set_company_remote_support', { p_company_id: cloud.companyId, p_enabled: next });
+    if (r.error) { console.error(r.error); showToast('원격지원 설정 변경 실패: ' + (r.error.message || r.error), 'error'); return; }
+    cloud.company.remote_support_enabled = !!r.data;
+    showToast(r.data ? '🛠️ 원격지원을 허용했습니다. 운영자가 점검할 수 있습니다.' : '원격지원을 껐습니다. 운영자 접근이 즉시 차단됩니다.', 'success');
+    render();
+  }
+
+  /* ---------- 운영자 콘솔 (?admin=1) ---------- */
+  let opsUIReady = false;
+
+  function initOpsUI() {
+    if (opsUIReady) return;
+    opsUIReady = true;
+    const root = document.getElementById('opsRoot');
+    if (!root) return;
+    root.addEventListener('click', onOpsClick);
+    root.addEventListener('change', onOpsChange);
+    root.addEventListener('input', onOpsInput);
+    root.addEventListener('submit', function (e) {
+      if (e.target && e.target.id === 'opsLoginForm') { e.preventDefault(); opsSubmitLogin(); }
+    });
+  }
+
+  function hideAllMainRoots() {
+    ['landingRoot', 'adminRoot', 'tenantRoot', 'opsRoot'].forEach(function (id) {
+      const el = document.getElementById(id);
+      if (el) el.hidden = true;
+    });
+  }
+
+  async function opsCheckAdmin(user) {
+    try {
+      const r = await sb.from('super_admins').select('user_id, email, role').eq('user_id', user.id).maybeSingle();
+      if (r.error) { console.warn('super_admins 확인 실패', r.error); return false; }
+      if (!r.data) return false;
+      ops.user = user;
+      ops.email = r.data.email || user.email || '';
+      return true;
+    } catch (e) { console.warn(e); return false; }
+  }
+
+  function bootOps(sess) {
+    if (sess && sess.user) {
+      opsCheckAdmin(sess.user).then(function (ok) {
+        if (ok) opsEnter();
+        else showOpsLogin('');
+      });
+    } else {
+      showOpsLogin('');
+    }
+  }
+
+  function showOpsLogin(message) {
+    appMode = 'ops';
+    cloudUnsubscribe();
+    opsUnsubscribe();
+    hideAllMainRoots();
+    const rb = document.getElementById('remoteBanner');
+    if (rb) { rb.hidden = true; rb.innerHTML = ''; }
+    const root = document.getElementById('opsRoot');
+    if (!root) return;
+    root.hidden = false;
+    initOpsUI();
+    root.innerHTML = '<div class="ops-login-wrap"><div class="ops-login-card">' +
+      '<div class="ops-login-logo">🛠️</div>' +
+      '<h1>빌라매니저 운영자 콘솔</h1>' +
+      '<p>운영자 전용 계정으로만 로그인할 수 있습니다.<br>등록되지 않은 계정은 즉시 차단됩니다.</p>' +
+      '<form id="opsLoginForm" novalidate>' +
+        '<label class="auth-field"><span>운영자 이메일</span><input id="opsEmail" class="input" type="email" autocomplete="username" placeholder="ops@example.com"></label>' +
+        '<label class="auth-field"><span>비밀번호</span><input id="opsPassword" class="input" type="password" autocomplete="current-password" placeholder="비밀번호"></label>' +
+        '<div id="opsLoginError" class="form-error" ' + (message ? '' : 'hidden') + '>' + esc(message || '') + '</div>' +
+        '<button type="submit" id="opsLoginBtn" class="btn primary block lg">🔐 운영자 로그인</button>' +
+      '</form>' +
+      '<a class="ops-back" href="?">← 일반 업체 로그인 화면으로</a>' +
+    '</div></div>';
+  }
+
+  async function opsSubmitLogin() {
+    if (ops.busy || !sb) return;
+    const emailEl = document.getElementById('opsEmail');
+    const pwEl = document.getElementById('opsPassword');
+    const email = emailEl ? emailEl.value.trim() : '';
+    const pw = pwEl ? pwEl.value : '';
+    const errBox = document.getElementById('opsLoginError');
+    const btn = document.getElementById('opsLoginBtn');
+    const fail = function (msg) {
+      ops.busy = false;
+      if (errBox) { errBox.hidden = false; errBox.textContent = msg; }
+      if (btn) { btn.disabled = false; btn.textContent = '🔐 운영자 로그인'; }
+    };
+    if (!email || !pw) { fail('이메일과 비밀번호를 입력해 주세요.'); return; }
+    ops.busy = true;
+    if (btn) { btn.disabled = true; btn.textContent = '확인 중…'; }
+    const r = await sb.auth.signInWithPassword({ email: email, password: pw });
+    if (r.error) { fail(mapAuthError(r.error)); return; }
+    const ok = await opsCheckAdmin(r.data.user);
+    if (!ok) {
+      try { await sb.auth.signOut(); } catch (e) { /* noop */ }
+      ops.user = null; ops.email = '';
+      fail('등록된 운영자 계정이 아닙니다. 접근이 차단되었습니다.');
+      return;
+    }
+    ops.busy = false;
+    await opsEnter();
+  }
+
+  async function opsEnter() {
+    appMode = 'ops';
+    cloudUnsubscribe();
+    opsUnsubscribe();
+    hideAllMainRoots();
+    cloud.remoteAsAdmin = false;
+    cloud.companyId = null; cloud.company = null; cloud.ready = false; state = null;
+    const rb = document.getElementById('remoteBanner');
+    if (rb) { rb.hidden = true; rb.innerHTML = ''; }
+    const root = document.getElementById('opsRoot');
+    if (!root) return;
+    root.hidden = false;
+    initOpsUI();
+    root.innerHTML = '<div class="ops-shell"><div class="ops-main"><div class="card cloud-loading"><div class="spinner"></div><b>운영자 콘솔 데이터를 불러오는 중…</b><span>잠시만 기다려 주세요.</span></div></div></div>';
+    try {
+      await opsLoadAll();
+    } catch (err) {
+      console.error('운영자 콘솔 불러오기 실패', err);
+      if (/NOT_SUPER_ADMIN/.test(String((err && err.message) || err))) { ops.user = null; showOpsLogin('운영자 권한이 없습니다.'); return; }
+      showOpsLogin('데이터를 불러오지 못했습니다: ' + ((err && err.message) || err));
+      return;
+    }
+    ops.tab = 'overview';
+    ops.editingTicketId = null;
+    ops.companySearch = ''; ops.companyFilter = 'all'; ops.ticketFilter = 'all';
+    opsSubscribe();
+    renderOps();
+  }
+
+  async function opsLoadAll() {
+    const res = await Promise.all([
+      sb.rpc('admin_dashboard_stats'),
+      sb.rpc('admin_company_overview'),
+      sb.from('support_tickets').select('*').order('created_at', { ascending: false }),
+      sb.from('system_notices').select('*').order('created_at', { ascending: false })
+    ]);
+    for (let i = 0; i < res.length; i++) { if (res[i] && res[i].error) throw res[i].error; }
+    ops.stats = res[0].data || {};
+    ops.companies = res[1].data || [];
+    ops.tickets = res[2].data || [];
+    ops.notices = res[3].data || [];
+  }
+
+  function opsUnsubscribe() {
+    if (sb && ops.channel) { try { sb.removeChannel(ops.channel); } catch (e) { /* noop */ } }
+    ops.channel = null;
+    clearTimeout(ops.refreshTimer);
+  }
+  function opsSubscribe() {
+    opsUnsubscribe();
+    if (!sb) return;
+    let ch = sb.channel('ops-live-' + Date.now());
+    ['support_tickets', 'companies', 'system_notices'].forEach(function (tb) {
+      ch = ch.on('postgres_changes', { event: '*', schema: 'public', table: tb }, opsOnRemote);
+    });
+    ops.channel = ch.subscribe();
+  }
+  function opsOnRemote() {
+    if (appMode !== 'ops' || !ops.user) return;
+    clearTimeout(ops.refreshTimer);
+    ops.refreshTimer = setTimeout(opsLiveRefresh, 700);
+  }
+  async function opsLiveRefresh() {
+    if (appMode !== 'ops' || !ops.user) return;
+    try { await opsLoadAll(); } catch (e) { return; }
+    if (document.getElementById('opsLoginForm')) return;
+    const ae = document.activeElement;
+    const root = document.getElementById('opsRoot');
+    if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) && root && root.contains(ae)) return;
+    renderOps();
+  }
+  async function opsReload() {
+    try { await opsLoadAll(); } catch (e) { console.warn(e); }
+    if (appMode === 'ops' && !document.getElementById('opsLoginForm')) renderOps();
+  }
+
+  function renderOps() {
+    const root = document.getElementById('opsRoot');
+    if (!root) return;
+    const st = ops.stats || {};
+    const openCount = (Number(st.open_tickets) || 0) + (Number(st.in_progress_tickets) || 0);
+    root.innerHTML = '<div class="ops-shell">' +
+      '<header class="ops-top">' +
+        '<div class="ops-brand"><span class="ops-logo">🛠️</span><div><b>빌라매니저 운영자 콘솔</b><small>판매 · 운영 · 고객지원 총괄</small></div></div>' +
+        '<div class="ops-top-right">' +
+          '<span class="ops-user">👤 ' + esc(ops.email || '') + '</span>' +
+          '<a class="btn sm" href="?" target="_blank" rel="noopener">업체 화면 보기 ↗</a>' +
+          '<button type="button" class="btn sm danger-ghost" id="opsLogoutBtn">로그아웃</button>' +
+        '</div>' +
+      '</header>' +
+      '<nav class="ops-tabs">' +
+        '<button type="button" data-ops-tab="overview" class="' + (ops.tab === 'overview' ? 'active' : '') + '">📊 운영 현황</button>' +
+        '<button type="button" data-ops-tab="companies" class="' + (ops.tab === 'companies' ? 'active' : '') + '">🏢 업체별 관리 <span class="ops-tab-count">' + ops.companies.length + '</span></button>' +
+        '<button type="button" data-ops-tab="tickets" class="' + (ops.tab === 'tickets' ? 'active' : '') + '">💬 문의 · 원격지원 처리함 <span class="ops-tab-count">' + openCount + '</span></button>' +
+        '<button type="button" data-ops-tab="notices" class="' + (ops.tab === 'notices' ? 'active' : '') + '">📢 전체 공지 관리 <span class="ops-tab-count">' + ops.notices.length + '</span></button>' +
+      '</nav>' +
+      '<main class="ops-main">' + opsTabHtml() + '</main>' +
+    '</div>';
+    if (ops.tab === 'companies') opsUpdateCoCount();
+  }
+
+  function opsTabHtml() {
+    if (ops.tab === 'companies') return opsCompaniesHtml();
+    if (ops.tab === 'tickets') return opsTicketsHtml();
+    if (ops.tab === 'notices') return opsNoticesHtml();
+    return opsOverviewHtml();
+  }
+
+  function opsOverviewHtml() {
+    const st = ops.stats || {};
+    const n = function (v) { return Number(v) || 0; };
+    const openAll = n(st.open_tickets) + n(st.in_progress_tickets);
+    const recent = (ops.tickets || []).slice(0, 5);
+    const remoteCos = (ops.companies || []).filter(function (c) { return c.remote_support_enabled; });
+    const coName = function (id) { const c = (ops.companies || []).find(function (x) { return x.id === id; }); return c ? c.name : '-'; };
+    return '<div class="kpi-grid">' +
+        '<div class="kpi"><div class="kpi-top"><span class="kpi-label">총 가입 업체</span><span class="kpi-ico navy">🏢</span></div><div class="kpi-value">' + n(st.total_companies) + '<small>곳</small></div><div class="kpi-sub">원격지원 허용 ' + n(st.remote_enabled) + '곳</div></div>' +
+        '<div class="kpi"><div class="kpi-top"><span class="kpi-label">이용중 업체</span><span class="kpi-ico green">✓</span></div><div class="kpi-value green">' + n(st.active_companies) + '<small>곳</small></div><div class="kpi-sub">유료 요금제 ' + n(st.paid_companies) + '곳</div></div>' +
+        '<div class="kpi"><div class="kpi-top"><span class="kpi-label">체험 업체</span><span class="kpi-ico blue">🧪</span></div><div class="kpi-value">' + n(st.trial_companies) + '<small>곳</small></div><div class="kpi-sub">체험판 요금제</div></div>' +
+        '<div class="kpi"><div class="kpi-top"><span class="kpi-label">정지 · 만료 업체</span><span class="kpi-ico red">⏸</span></div><div class="kpi-value red">' + (n(st.suspended_companies) + n(st.expired_companies)) + '<small>곳</small></div><div class="kpi-sub">일시정지 ' + n(st.suspended_companies) + ' · 만료 ' + n(st.expired_companies) + '</div></div>' +
+        '<div class="kpi"><div class="kpi-top"><span class="kpi-label">총 관리 세대수</span><span class="kpi-ico navy">🏠</span></div><div class="kpi-value">' + n(st.total_units) + '<small>세대</small></div><div class="kpi-sub">고지서 ' + n(st.total_bills) + '건</div></div>' +
+        '<div class="kpi"><div class="kpi-top"><span class="kpi-label">미처리 문의</span><span class="kpi-ico red">💬</span></div><div class="kpi-value' + (openAll ? ' red' : '') + '">' + openAll + '<small>건</small></div><div class="kpi-sub">대기중 ' + n(st.open_tickets) + ' · 처리중 ' + n(st.in_progress_tickets) + ' · 완료 ' + n(st.resolved_tickets) + '</div></div>' +
+      '</div>' +
+      '<div class="dash-grid">' +
+        '<div class="dash-col"><div class="card"><div class="card-head"><div><h3>최근 접수 문의</h3><p class="sub">최신 5건 · 클릭하면 문의 처리함에서 열립니다.</p></div><button type="button" class="btn sm" data-ops-tab="tickets">문의 처리함 →</button></div>' +
+          (recent.length ? '<div class="ops-mini-list">' + recent.map(function (t) {
+            return '<div class="ops-mini-row" data-ops-ticket-open="' + esc(t.id) + '"><span class="badge ' + (TICKET_STATUS_CLASS[t.status] || 'gray') + '">' + esc(TICKET_STATUS_LABEL[t.status] || t.status) + '</span><span class="mr-title">' + esc(t.title || '') + '</span><span class="mr-co">' + esc(coName(t.company_id)) + ' · ' + esc(kstYmd(t.created_at)) + '</span></div>';
+          }).join('') + '</div>' : '<div class="empty-inline">접수된 문의가 없습니다.</div>') +
+        '</div></div>' +
+        '<div class="dash-col"><div class="card"><div class="card-head"><div><h3>원격지원 허용 중인 업체</h3><p class="sub">업체가 스스로 허용한 업체만 운영자가 데이터에 접근할 수 있습니다.</p></div><span class="pill purple">' + remoteCos.length + '곳</span></div>' +
+          (remoteCos.length ? '<div class="ops-mini-list">' + remoteCos.map(function (c) {
+            return '<div class="ops-mini-row"><span class="mr-title">' + esc(c.name || '') + '</span><span class="mr-co">' + (Number(c.unit_count) || 0) + '세대</span><button type="button" class="btn sm primary" data-ops-remote="' + esc(c.id) + '">🛠️ 원격지원 접속</button></div>';
+          }).join('') + '</div>' : '<div class="empty-inline">현재 원격지원을 허용한 업체가 없습니다.</div>') +
+        '</div></div>' +
+      '</div>';
+  }
+
+  function opsFilteredCompanies() {
+    const q = String(ops.companySearch || '').trim().toLowerCase();
+    return (ops.companies || []).filter(function (c) {
+      const f = ops.companyFilter;
+      if (f === 'remote' && !c.remote_support_enabled) return false;
+      if ((f === 'active' || f === 'suspended' || f === 'expired') && c.status !== f) return false;
+      if (f === 'trial' && c.plan !== 'trial') return false;
+      if (!q) return true;
+      return String(c.name || '').toLowerCase().indexOf(q) >= 0 || String(c.invite_code || '').toLowerCase().indexOf(q) >= 0 || String(c.owner_email || '').toLowerCase().indexOf(q) >= 0;
+    });
+  }
+
+  function opsCompanyRowsHtml() {
+    const list = opsFilteredCompanies();
+    if (!list.length) return '<div class="empty-inline">조건에 맞는 업체가 없습니다.</div>';
+    return list.map(function (c) {
+      const st = c.status || 'active';
+      const plan = c.plan || 'trial';
+      const stCls = st === 'active' ? 'green' : st === 'suspended' ? 'amber' : 'red';
+      const expYmd = kstYmd(c.expires_at);
+      const dd = expYmd ? daysBetween(todayYMD(), expYmd) : null;
+      const ddTxt = dd == null ? '' : dd > 0 ? ' (D-' + dd + ')' : dd === 0 ? ' (D-DAY)' : ' (' + (-dd) + '일 경과)';
+      const opt = function (val, label) { return '<option value="' + val + '"' + (plan === val ? ' selected' : '') + '>' + label + '</option>'; };
+      const optS = function (val, label) { return '<option value="' + val + '"' + (st === val ? ' selected' : '') + '>' + label + '</option>'; };
+      return '<div class="ops-co-card" data-cid="' + esc(c.id) + '">' +
+        '<div class="ops-co-head"><div>' +
+          '<div class="ops-co-name"><b>' + esc(c.name || '(이름 없음)') + '</b>' +
+            '<span class="badge ' + stCls + '">' + esc(COMPANY_STATUS_LABEL[st] || st) + '</span>' +
+            '<span class="pill blue">' + esc(PLAN_LABEL[plan] || plan) + '</span>' +
+            (c.remote_support_enabled ? '<span class="badge purple">🛠️ 원격지원 허용 중</span>' : '<span class="badge gray">원격지원 꺼짐</span>') +
+          '</div>' +
+          '<div class="ops-co-meta">초대코드 <b>' + esc(c.invite_code || '') + '</b> · 대표 ' + esc(c.owner_email || '-') + ' · 가입 ' + esc(kstYmd(c.created_at)) + ' · 만료 ' + esc(expYmd || '-') + esc(ddTxt) + '</div>' +
+        '</div></div>' +
+        '<div class="ops-co-stats">' +
+          '<div><span>관리 세대</span><b>' + (Number(c.unit_count) || 0) + '세대</b></div>' +
+          '<div><span>건물</span><b>' + (Number(c.building_count) || 0) + '동</b></div>' +
+          '<div><span>고지서</span><b>' + (Number(c.bill_count) || 0) + '건</b></div>' +
+          '<div><span>계정</span><b>' + (Number(c.member_count) || 0) + '명</b></div>' +
+          '<div><span>미처리 문의</span><b>' + (Number(c.open_ticket_count) || 0) + '건</b></div>' +
+        '</div>' +
+        '<div class="ops-co-controls">' +
+          '<label class="ops-f"><span>요금제</span><select class="input" data-ops-plan="' + esc(c.id) + '">' + opt('trial', '체험판') + opt('lite', '라이트') + opt('pro', '프로') + opt('enterprise', '엔터프라이즈') + '</select></label>' +
+          '<label class="ops-f"><span>이용 상태</span><select class="input" data-ops-status="' + esc(c.id) + '">' + optS('active', '이용중') + optS('suspended', '일시정지') + optS('expired', '기간 만료') + '</select></label>' +
+          '<label class="ops-f"><span>이용 만료일</span><input type="date" class="input" data-ops-expires="' + esc(c.id) + '" value="' + esc(expYmd) + '"></label>' +
+          '<label class="ops-f"><span>업체 연락처</span><input class="input" data-ops-phone="' + esc(c.id) + '" value="' + esc(c.contact_phone || c.phone || '') + '" placeholder="연락처"></label>' +
+          '<label class="ops-f ops-memo"><span>운영자 메모</span><input class="input" data-ops-memo="' + esc(c.id) + '" value="' + esc(c.admin_memo || '') + '" placeholder="예: 체험 3일 남음 · 전화 상담함"></label>' +
+          '<button type="button" class="btn sm" data-ops-save="' + esc(c.id) + '">💾 메모·연락처 저장</button>' +
+          '<button type="button" class="btn sm' + (c.remote_support_enabled ? ' primary' : '') + '" data-ops-remote="' + esc(c.id) + '"' + (c.remote_support_enabled ? '' : ' disabled title="업체가 원격지원을 허용해야 접속할 수 있습니다"') + '>🛠️ 원격지원 접속</button>' +
+        '</div>' +
+      '</div>';
+    }).join('');
+  }
+
+  function opsUpdateCoCount() {
+    const c = document.getElementById('opsCoCount');
+    if (c) c.textContent = opsFilteredCompanies().length + ' / ' + (ops.companies || []).length + '개 업체';
+  }
+  function opsRenderCompanyList() {
+    const box = document.getElementById('opsCoList');
+    if (!box) return;
+    box.innerHTML = opsCompanyRowsHtml();
+    opsUpdateCoCount();
+  }
+
+  function opsCompaniesHtml() {
+    return '<div class="ops-toolbar">' +
+      '<input id="opsCoSearch" class="input" placeholder="업체명 · 초대코드 · 대표 이메일 검색" value="' + esc(ops.companySearch) + '">' +
+      '<select id="opsCoFilter" class="input" style="max-width:180px">' +
+        [['all', '전체 상태'], ['active', '이용중'], ['suspended', '일시정지'], ['expired', '기간 만료'], ['trial', '체험 요금제'], ['remote', '원격지원 허용']].map(function (x) {
+          return '<option value="' + x[0] + '"' + (ops.companyFilter === x[0] ? ' selected' : '') + '>' + x[1] + '</option>';
+        }).join('') +
+      '</select>' +
+      '<span class="muted small" id="opsCoCount"></span>' +
+    '</div>' +
+    '<div class="ops-co-list" id="opsCoList">' + opsCompanyRowsHtml() + '</div>';
+  }
+
+  function opsTicketsHtml() {
+    const all = ops.tickets || [];
+    const f = ops.ticketFilter;
+    const list = all.filter(function (t) { return f === 'all' || t.status === f; });
+    if (ops.editingTicketId && !all.some(function (t) { return t.id === ops.editingTicketId; })) ops.editingTicketId = null;
+    const sel = all.find(function (t) { return t.id === ops.editingTicketId; }) || null;
+    const coName = function (id) { const c = (ops.companies || []).find(function (x) { return x.id === id; }); return c ? c.name : '-'; };
+    const counts = { all: all.length, open: 0, in_progress: 0, resolved: 0 };
+    all.forEach(function (t) { if (counts[t.status] != null) counts[t.status] += 1; });
+    const fb = function (v, label) { return '<button type="button" data-ops-tfilter="' + v + '" class="' + (f === v ? 'active' : '') + '">' + label + ' (' + (counts[v] || 0) + ')</button>'; };
+    const listHtml = list.length ? list.map(function (t) {
+      return '<div class="ops-ticket-card' + (sel && sel.id === t.id ? ' selected' : '') + '" data-ops-ticket="' + esc(t.id) + '">' +
+        '<div class="ticket-top"><span class="badge ' + (TICKET_STATUS_CLASS[t.status] || 'gray') + '">' + esc(TICKET_STATUS_LABEL[t.status] || t.status) + '</span>' +
+        '<span class="pill gray">' + esc(TICKET_CATEGORY_LABEL[t.category] || t.category || '') + '</span>' +
+        '<span class="ticket-date">' + esc(kstDateTime(t.created_at)) + '</span></div>' +
+        '<div class="ot-title">' + esc(t.title || '') + '</div>' +
+        '<div class="ot-meta"><span>🏢 ' + esc(coName(t.company_id)) + '</span>' + (t.contact_email ? '<span>✉️ ' + esc(t.contact_email) + '</span>' : '') + (t.admin_reply ? '<span>💬 답변 등록됨</span>' : '') + '</div>' +
+      '</div>';
+    }).join('') : '<div class="empty-inline">해당 상태의 문의가 없습니다.</div>';
+
+    let detail = '<div class="card ops-detail"><div class="empty-inline">왼쪽 목록에서 문의를 선택하면 내용 확인과 답변을 할 수 있습니다.</div></div>';
+    if (sel) {
+      const opt = function (val, label) { return '<option value="' + val + '"' + (sel.status === val ? ' selected' : '') + '>' + label + '</option>'; };
+      detail = '<div class="card ops-detail">' +
+        '<div class="card-head"><div><span class="badge ' + (TICKET_STATUS_CLASS[sel.status] || 'gray') + '">' + esc(TICKET_STATUS_LABEL[sel.status] || sel.status) + '</span> <span class="pill gray">' + esc(TICKET_CATEGORY_LABEL[sel.category] || sel.category || '') + '</span>' +
+          '<h3>' + esc(sel.title || '') + '</h3>' +
+          '<p class="sub">🏢 ' + esc(coName(sel.company_id)) + (sel.contact_email ? ' · ✉️ ' + esc(sel.contact_email) : '') + ' · 접수 ' + esc(kstDateTime(sel.created_at)) + '</p></div></div>' +
+        '<div class="ops-msg">' + esc(sel.message || '') + '</div>' +
+        '<div class="ops-reply-form">' +
+          '<label class="ops-f"><span>처리 상태</span><select id="opsTicketStatus" class="input" style="max-width:220px">' + opt('open', '대기중') + opt('in_progress', '처리중') + opt('resolved', '완료') + '</select></label>' +
+          '<label class="ops-f"><span>운영자 답변</span><textarea id="opsTicketReply" class="input" rows="5" placeholder="업체 고객센터 화면에 바로 표시되는 답변을 입력하세요.">' + esc(sel.admin_reply || '') + '</textarea></label>' +
+          '<div class="btn-row">' +
+            '<button type="button" class="btn primary" data-ops-ticket-save="' + esc(sel.id) + '">💾 답변 · 상태 저장</button>' +
+            (sel.status !== 'resolved' ? '<button type="button" class="btn" data-ops-ticket-resolve="' + esc(sel.id) + '">✅ 완료 처리</button>' : '') +
+          '</div>' +
+          (sel.replied_at ? '<p class="small muted">마지막 답변 ' + esc(kstDateTime(sel.replied_at)) + '</p>' : '') +
+        '</div>' +
+      '</div>';
+    }
+    return '<div class="ops-toolbar"><div class="ops-filter-btns">' + fb('all', '전체') + fb('open', '대기중') + fb('in_progress', '처리중') + fb('resolved', '완료') + '</div></div>' +
+      '<div class="ops-ticket-grid"><div class="ops-ticket-list">' + listHtml + '</div><div>' + detail + '</div></div>';
+  }
+
+  function opsNoticesHtml() {
+    const list = ops.notices || [];
+    return '<div class="card ops-purple">' +
+      '<h3>📢 새 전체 공지 등록</h3>' +
+      '<p class="sub">활성화된 공지는 모든 업체의 대시보드 상단에 실시간으로 표시됩니다.</p>' +
+      '<div class="form-grid" style="margin-top:12px">' +
+        '<label class="form-field"><span>제목 *</span><input id="opsNoticeTitle" class="input" placeholder="예: 12월 25일 서버 점검 안내"></label>' +
+        '<label class="form-field"><span>유형</span><select id="opsNoticeLevel" class="input"><option value="info">📢 안내 (info)</option><option value="warning">⚠️ 중요 경고 (warning)</option></select></label>' +
+        '<label class="form-field span2"><span>내용</span><textarea id="opsNoticeContent" class="input" rows="3" placeholder="공지 내용을 입력하세요."></textarea></label>' +
+        '<label class="check" style="grid-column:1/-1"><input type="checkbox" id="opsNoticeActive" checked> 등록 즉시 활성화 (업체 화면에 표시)</label>' +
+      '</div>' +
+      '<div class="form-actions"><button type="button" class="btn primary" id="opsNoticeCreateBtn">📢 공지 등록</button></div>' +
+    '</div>' +
+    '<div class="card" style="margin-top:16px"><div class="card-head"><div><h3>전체 공지 목록</h3><p class="sub">총 ' + list.length + '건 · 활성 공지 ' + list.filter(function (n) { return n.is_active; }).length + '건</p></div></div>' +
+      (list.length ? list.map(function (n) {
+        return '<div class="ops-notice-item' + (n.is_active ? '' : ' off') + '">' +
+          '<div class="on-head">' +
+            '<span class="badge ' + (n.level === 'warning' ? 'amber' : 'blue') + '">' + (n.level === 'warning' ? '⚠️ 중요' : '📢 안내') + '</span>' +
+            '<span class="badge ' + (n.is_active ? 'green' : 'gray') + '">' + (n.is_active ? '활성' : '비활성') + '</span>' +
+            '<span class="on-title">' + esc(n.title || '') + '</span>' +
+            '<span class="ticket-date" style="margin-left:auto">' + esc(kstDateTime(n.created_at)) + '</span>' +
+          '</div>' +
+          (n.content ? '<p>' + esc(n.content) + '</p>' : '') +
+          '<div class="on-actions">' +
+            '<button type="button" class="btn sm" data-ops-notice-toggle="' + esc(n.id) + '">' + (n.is_active ? '⏸ 비활성화' : '▶ 활성화') + '</button>' +
+            '<button type="button" class="btn sm danger-ghost" data-ops-notice-del="' + esc(n.id) + '">🗑 삭제</button>' +
+          '</div>' +
+        '</div>';
+      }).join('') : '<div class="empty-inline">등록된 공지가 없습니다.</div>') +
+    '</div>';
+  }
+
+  function opsFindCompany(cid) { return (ops.companies || []).find(function (c) { return c.id === cid; }) || null; }
+
+  async function onOpsClick(e) {
+    const el = e.target && e.target.closest ? e.target.closest('[data-ops-tab],[data-ops-ticket],[data-ops-ticket-open],[data-ops-tfilter],[data-ops-remote],[data-ops-save],[data-ops-ticket-save],[data-ops-ticket-resolve],[data-ops-notice-toggle],[data-ops-notice-del],#opsLogoutBtn,#opsNoticeCreateBtn') : null;
+    if (!el) return;
+    if (el.id === 'opsLogoutBtn') { opsLogout(); return; }
+    if (el.id === 'opsNoticeCreateBtn') { opsCreateNotice(); return; }
+    if (el.dataset.opsTab) { ops.tab = el.dataset.opsTab; if (ops.tab === 'tickets' && !ops.editingTicketId && ops.tickets.length) ops.editingTicketId = ops.tickets[0].id; renderOps(); return; }
+    if (el.dataset.opsTicketOpen) { ops.tab = 'tickets'; ops.ticketFilter = 'all'; ops.editingTicketId = el.dataset.opsTicketOpen; renderOps(); return; }
+    if (el.dataset.opsTicket) { ops.editingTicketId = el.dataset.opsTicket; renderOps(); return; }
+    if (el.dataset.opsTfilter) { ops.ticketFilter = el.dataset.opsTfilter; renderOps(); return; }
+    if (el.dataset.opsRemote) { enterRemoteSupport(el.dataset.opsRemote); return; }
+    if (el.dataset.opsSave) { opsSaveCompanyMeta(el.dataset.opsSave); return; }
+    if (el.dataset.opsTicketSave) { opsSaveTicket(el.dataset.opsTicketSave, null); return; }
+    if (el.dataset.opsTicketResolve) { opsSaveTicket(el.dataset.opsTicketResolve, 'resolved'); return; }
+    if (el.dataset.opsNoticeToggle) { opsToggleNotice(el.dataset.opsNoticeToggle); return; }
+    if (el.dataset.opsNoticeDel) { opsDeleteNotice(el.dataset.opsNoticeDel); return; }
+  }
+
+  async function onOpsChange(e) {
+    const el = e.target;
+    if (!el || !el.dataset) return;
+    if (el.id === 'opsCoFilter') { ops.companyFilter = el.value; opsRenderCompanyList(); return; }
+    if (el.dataset.opsPlan) { await adminUpdateCompany(el.dataset.opsPlan, { p_plan: el.value }); return; }
+    if (el.dataset.opsStatus) { await adminUpdateCompany(el.dataset.opsStatus, { p_status: el.value }); return; }
+    if (el.dataset.opsExpires) {
+      if (!el.value) { showToast('만료일을 선택해 주세요.', 'error'); return; }
+      const iso = new Date(el.value + 'T23:59:59+09:00').toISOString();
+      await adminUpdateCompany(el.dataset.opsExpires, { p_expires_at: iso });
+      return;
+    }
+  }
+
+  function onOpsInput(e) {
+    const el = e.target;
+    if (el && el.id === 'opsCoSearch') { ops.companySearch = el.value; opsRenderCompanyList(); }
+  }
+
+  async function adminUpdateCompany(cid, patch) {
+    const payload = Object.assign({ p_company_id: cid }, patch);
+    const r = await sb.rpc('admin_update_company', payload);
+    if (r.error) { console.error(r.error); showToast('저장 실패: ' + (r.error.message || r.error), 'error'); await opsReload(); return null; }
+    showToast('저장했습니다. 즉시 반영됩니다.', 'success');
+    await opsReload();
+    return r.data;
+  }
+
+  async function opsSaveCompanyMeta(cid) {
+    const memoEl = document.querySelector('[data-ops-memo="' + cid + '"]');
+    const phoneEl = document.querySelector('[data-ops-phone="' + cid + '"]');
+    await adminUpdateCompany(cid, {
+      p_admin_memo: memoEl ? memoEl.value.trim() : '',
+      p_contact_phone: phoneEl ? phoneEl.value.trim() : ''
+    });
+  }
+
+  async function opsSaveTicket(id, forceStatus) {
+    const t = (ops.tickets || []).find(function (x) { return x.id === id; });
+    if (!t) return;
+    const stEl = document.getElementById('opsTicketStatus');
+    const rpEl = document.getElementById('opsTicketReply');
+    const reply = rpEl ? rpEl.value.trim() : (t.admin_reply || '');
+    const status = forceStatus || (stEl ? stEl.value : t.status);
+    const patch = { status: status, admin_reply: reply || null };
+    if (reply && (reply !== (t.admin_reply || '') || !t.replied_at)) patch.replied_at = new Date().toISOString();
+    const r = await sb.from('support_tickets').update(patch).eq('id', id).select('*').single();
+    if (r.error) { console.error(r.error); showToast('문의 저장 실패: ' + (r.error.message || r.error), 'error'); return; }
+    showToast(forceStatus === 'resolved' ? '문의를 완료 처리했습니다.' : '답변과 상태를 저장했습니다.', 'success');
+    await opsReload();
+  }
+
+  async function opsCreateNotice() {
+    const titleEl = document.getElementById('opsNoticeTitle');
+    const contentEl = document.getElementById('opsNoticeContent');
+    const levelEl = document.getElementById('opsNoticeLevel');
+    const activeEl = document.getElementById('opsNoticeActive');
+    const title = titleEl ? titleEl.value.trim() : '';
+    const content = contentEl ? contentEl.value.trim() : '';
+    if (!title) { showToast('공지 제목을 입력해 주세요.', 'error'); if (titleEl) titleEl.focus(); return; }
+    const r = await sb.from('system_notices').insert({
+      title: title, content: content, level: levelEl && levelEl.value === 'warning' ? 'warning' : 'info',
+      is_active: activeEl ? !!activeEl.checked : true
+    }).select('*').single();
+    if (r.error) { console.error(r.error); showToast('공지 등록 실패: ' + (r.error.message || r.error), 'error'); return; }
+    showToast('전체 공지를 등록했습니다. 활성 공지는 업체 대시보드 상단에 표시됩니다.', 'success');
+    await opsReload();
+  }
+
+  async function opsToggleNotice(id) {
+    const n = (ops.notices || []).find(function (x) { return x.id === id; });
+    if (!n) return;
+    const r = await sb.from('system_notices').update({ is_active: !n.is_active }).eq('id', id);
+    if (r.error) { showToast('변경 실패: ' + (r.error.message || r.error), 'error'); return; }
+    showToast(!n.is_active ? '공지를 활성화했습니다.' : '공지를 비활성화했습니다.', 'success');
+    await opsReload();
+  }
+
+  async function opsDeleteNotice(id) {
+    const ok = await confirmModal({ title: '공지 삭제', message: '이 전체 공지를 삭제할까요? 되돌릴 수 없습니다.', okText: '삭제', danger: true });
+    if (!ok) return;
+    const r = await sb.from('system_notices').delete().eq('id', id);
+    if (r.error) { showToast('삭제 실패: ' + (r.error.message || r.error), 'error'); return; }
+    showToast('공지를 삭제했습니다.', 'success');
+    await opsReload();
+  }
+
+  async function opsLogout() {
+    opsUnsubscribe();
+    ops.user = null; ops.email = ''; ops.stats = null; ops.companies = []; ops.tickets = []; ops.notices = [];
+    if (sb) { try { await sb.auth.signOut(); } catch (e) { /* noop */ } }
+    showOpsLogin('');
+  }
+
+  /* ---------- 원격지원 모드 (운영자 콘솔 → 업체 화면) ---------- */
+  async function enterRemoteSupport(cid) {
+    const c = opsFindCompany(cid);
+    if (!c) return;
+    if (!c.remote_support_enabled) { showToast('이 업체는 원격지원을 허용하지 않았습니다. 업체가 고객센터에서 허용해야 접속할 수 있습니다.', 'error'); return; }
+    appMode = 'cloud';
+    cloud.remoteAsAdmin = true;
+    cloud.user = ops.user;
+    cloud.email = ops.email;
+    cloud.companyId = cid;
+    cloud.company = null;
+    cloud.role = 'operator';
+    cloud.memberships = [];
+    cloud.ready = false;
+    cloud.lastSynced = null;
+    opsUnsubscribe();
+    const opsR = document.getElementById('opsRoot');
+    if (opsR) opsR.hidden = true;
+    const lr = document.getElementById('landingRoot');
+    if (lr) lr.hidden = true;
+    const admin = document.getElementById('adminRoot');
+    admin.hidden = false;
+    initAdminUI();
+    const view = document.getElementById('view');
+    if (view) view.innerHTML = '<div class="card cloud-loading"><div class="spinner"></div><b>🛠️ 원격지원으로 업체 데이터를 불러오는 중…</b><span>' + esc(c.name || '') + '</span></div>';
+    try {
+      await cloudPullAll({ initial: true });
+    } catch (err) {
+      console.error('원격지원 데이터 불러오기 실패', err);
+      showToast('원격지원 접속 실패: ' + ((err && err.message) || err), 'error');
+      await opsReturnToConsole();
+      return;
+    }
+    cloud.ready = true;
+    await loadActiveNotices();
+    await loadSupportTickets();
+    resetUiForState();
+    updateModeChrome();
+    cloudSubscribe();
+    render();
+    showToast('🛠️ 원격지원 모드로 ' + (c.name || '업체') + ' 화면에 접속했습니다.', 'success');
+  }
+
+  async function opsReturnToConsole() {
+    cloudUnsubscribe();
+    cloud.ready = false;
+    cloud.remoteAsAdmin = false;
+    cloud.companyId = null; cloud.company = null; cloud.lastSynced = null; cloud.status = 'idle';
+    state = null;
+    const admin = document.getElementById('adminRoot');
+    if (admin) admin.hidden = true;
+    const rb = document.getElementById('remoteBanner');
+    if (rb) { rb.hidden = true; rb.innerHTML = ''; }
+    appMode = 'ops';
+    const opsR = document.getElementById('opsRoot');
+    if (opsR) opsR.hidden = false;
+    try { await opsLoadAll(); } catch (e) { console.warn(e); }
+    opsSubscribe();
+    renderOps();
+  }
+  async function exitRemoteSupport() { await opsReturnToConsole(); }
 
   /* ============================================================
      13. 세입자 전용 스마트 고지서 모드 (?bill=...)
@@ -4389,6 +5244,15 @@
         break;
       case 'open-ocr':
         openOcrModal();
+        break;
+      case 'toggle-remote':
+        toggleRemoteSupport();
+        break;
+      case 'submit-ticket':
+        submitSupportTicket();
+        break;
+      case 'go-cloud-login':
+        goLanding();
         break;
       default:
         break;

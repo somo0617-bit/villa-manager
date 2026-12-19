@@ -1,4 +1,4 @@
-# 빌라매니저 — 다가구 주택관리 & 스마트 고지서 (정식 클라우드 SaaS v2)
+# 빌라매니저 — 다가구 주택관리 & 스마트 고지서 (정식 클라우드 SaaS v3 · 운영자 콘솔)
 
 주택관리업체가 기존 세입자 엑셀 리스트를 그대로 올려서 월별 관리비를 부과·정산하고,
 종이 고지서 대신 **카톡·문자용 모바일 스마트 고지서 링크**로 세입자에게 보낼 수 있는 B2B 웹 프로그램입니다.
@@ -53,12 +53,34 @@
    - 인쇄 하단 **「은행 수납용 OCR · QR 영역」**: 업체 설정에 금융결제원 지로번호(7자리)를 넣으면 지로 OCR 숫자줄(`지로번호 고객조회번호 금액 검증번호`) + 스마트 고지서 QR, 비워 두면 은행 창구 납부용 영수증 박스 + QR + 안내 문구 출력 (로컬 QR 생성: `vendor/qrcode.js`)
    - 세입자 전용 모바일 화면: 청구 총액, 항목별 상세 내역, 납부기한, 입금 계좌 1초 복사 버튼, 관리업체 문의(tel:) 버튼
 
+## v3 추가 기능 — 운영자 콘솔 · 고객센터 · 원격지원
+
+- **업체 화면 「고객센터 · 원격지원」 탭**
+  - 현재 이용 플랜(체험판/라이트/프로/엔터프라이즈)·이용 상태·만료일(D-day) 표시
+  - **문의·오류 신고 접수**: 카테고리(사용 문의 / 엑셀 이관 오류 / 고지서·정산 / 기능 요청 / 결제·구독), 제목, 내용 → `support_tickets` 저장
+  - **내 문의 내역**: 대기중 / 처리중 / 완료 배지 + 운영자 답변 박스(실시간 반영)
+  - **원격지원 허용 ON/OFF 스위치**(대표 계정): 켜면 "원격지원 허용 중 — 운영자가 현재 업체 데이터를 점검할 수 있습니다", 끄면 즉시 차단. `set_company_remote_support()` RPC로만 변경
+  - **전체 공지 배너**: 운영자가 활성화한 `system_notices`가 대시보드 상단에 표시(info/warning)
+  - **이용 정지/만료 차단**: 업체 `status`가 `suspended`/`expired`이면 작업 화면 대신 안내 화면과 고객센터 문의 버튼 표시(고객센터 탭은 계속 열람 가능)
+- **운영자 총괄 콘솔 `?admin=1`** (일반 로그인 화면 하단의 「🛠️ 운영자 콘솔」 링크로도 진입)
+  - `super_admins` 테이블에 등록된 운영자 계정만 로그인 가능(미등록 계정은 즉시 로그아웃·차단)
+  - **운영 현황**: 총 가입 업체, 이용중/체험/정지·만료 업체 수, 총 관리 세대수·고지서 수, 미처리 문의 건수, 최근 문의, 원격지원 허용 업체
+  - **업체별 관리**: 검색·상태 필터, 업체명·초대코드·세대수·고지서 수·요금제·상태·만료일·원격지원 여부 표시. 요금제·상태·만료일은 즉시 반영, 연락처·운영자 메모 저장
+  - **🛠️ 원격지원 접속**: 업체가 원격지원을 허용한 경우에만 활성화. 클릭 시 해당 업체의 실제 대시보드·세입자·고지서 화면으로 진입하며 상단에 `🛠️ 원격지원 모드: [업체명] — [운영자 콘솔로 돌아가기]` 배너 표시
+  - **문의·원격지원 처리함**: 상태별 필터, 문의 상세 확인, 상태 변경(대기중/처리중/완료)과 답변 저장
+  - **전체 공지 관리**: 공지 등록 / 활성·비활성 토글 / 삭제
+
+### 보안 원칙 (v3)
+- 운영자여도 `companies`(요금제·상태·만료일·메모 등록) 외의 업체 데이터(`buildings`·`tenants`·`bills`·`allocations`·`settings_meta`)는 **해당 업체의 `remote_support_enabled = true`일 때만** RLS로 접근할 수 있습니다.
+- 업체 멤버는 `companies`의 요금제·상태·만료일·원격지원·메모·연락처 컬럼을 직접 수정할 수 없습니다(BEFORE UPDATE 가드 트리거 + SECURITY DEFINER RPC 전용).
+- 운영자 계정과 비밀번호는 저장소에 커밋하지 않습니다.
+
 ## 클라우드(Supabase) 구성
 
 | 항목 | 내용 |
 |---|---|
 | 프로젝트 | Supabase Free Plan · Org `JIUDA` · Project `villa-manager` · Region Northeast Asia (Seoul) |
-| 테이블 | `companies` · `company_members` · `buildings` · `tenants` · `bills` · `allocations` · `settings_meta` |
+| 테이블 | `companies` · `company_members` · `buildings` · `tenants` · `bills` · `allocations` · `settings_meta` · `super_admins` · `support_tickets` · `system_notices` |
 | 보안 | 모든 테이블 RLS ON. `is_company_member(company_id)` 멤버만 CRUD. `companies` 생성·초대 합류는 `SECURITY DEFINER` RPC(`create_company_and_join`, `join_company_by_invite_code`)로만 가능 |
 | 실시간 | Supabase Realtime(`postgres_changes`) 구독 — 다른 기기/직원의 변경을 자동 반영 |
 | 스키마 파일 | [`supabase/schema.sql`](supabase/schema.sql) — SQL Editor에서 그대로 실행 |
