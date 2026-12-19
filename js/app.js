@@ -3407,7 +3407,7 @@
     const panel = document.getElementById('importPanel');
     if (!panel) return;
     if (!importState) {
-      panel.innerHTML = '<div class="import-empty">아직 불러온 파일이 없습니다. <b>파일 업로드</b> 또는 <b>표 금어서 붙여넣기</b>로 시작하면 <b>열(컴럼) 매핑 → 미리보기·검증 → 일괄 등록</b> 순서로 진행됩니다. 여러 파일을 한 번에 올려도 시트별로 자동 병합되고, 건물명·주소가 섞여 있어도 건물별로 자동 분류됩니다. 표준 양식은 오른쪽 <b>② 샘플 엑셀</b>에서 받을 수 있어요.</div>';
+      panel.innerHTML = '<div class="import-empty">아직 불러온 파일이 없습니다. <b>파일 업로드</b> 또는 <b>표 긁어서 붙여넣기</b>로 시작하면 <b>열(컬럼) 매핑 → 미리보기·검증 → 일괄 등록</b> 순서로 진행됩니다. 여러 파일을 한 번에 올려도 시트별로 자동 병합되고, 건물명·주소가 섞여 있어도 건물별로 자동 분류됩니다. 표준 양식은 오른쪽 <b>② 샘플 엑셀</b>에서 받을 수 있어요.</div>';
       return;
     }
     const sheets = importState.sheets || [];
