@@ -36,7 +36,7 @@
   const ops = {
     user: null, email: '', busy: false, tab: 'overview', stats: null, companies: [], tickets: [], notices: [],
     companySearch: '', companyFilter: 'all', ticketFilter: 'all', editingTicketId: null,
-    channel: null, refreshTimer: null, error: ''
+    channel: null, refreshTimer: null, error: '', lastOwnWriteAt: 0
   };
 
   const PLAN_LABEL = { trial: '체험판', lite: '라이트', pro: '프로', enterprise: '엔터프라이즈' };
@@ -4690,6 +4690,7 @@
   }
   function opsOnRemote() {
     if (appMode !== 'ops' || !ops.user) return;
+    if (Date.now() - ops.lastOwnWriteAt < 2500) return; // 내 저장의 반향은 무시
     clearTimeout(ops.refreshTimer);
     ops.refreshTimer = setTimeout(opsLiveRefresh, 700);
   }
@@ -4946,8 +4947,9 @@
     if (el.dataset.opsPlan) { await adminUpdateCompany(el.dataset.opsPlan, { p_plan: el.value }); return; }
     if (el.dataset.opsStatus) { await adminUpdateCompany(el.dataset.opsStatus, { p_status: el.value }); return; }
     if (el.dataset.opsExpires) {
-      if (!el.value) { showToast('만료일을 선택해 주세요.', 'error'); return; }
-      const iso = new Date(el.value + 'T23:59:59+09:00').toISOString();
+      const v = String(el.value || '');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || Number(v.slice(0, 4)) < 2000) { showToast('만료일을 올바르게 선택해 주세요.', 'error'); await opsReload(); return; }
+      const iso = new Date(v + 'T23:59:59+09:00').toISOString();
       await adminUpdateCompany(el.dataset.opsExpires, { p_expires_at: iso });
       return;
     }
@@ -4960,6 +4962,7 @@
 
   async function adminUpdateCompany(cid, patch) {
     const payload = Object.assign({ p_company_id: cid }, patch);
+    ops.lastOwnWriteAt = Date.now();
     const r = await sb.rpc('admin_update_company', payload);
     if (r.error) { console.error(r.error); showToast('저장 실패: ' + (r.error.message || r.error), 'error'); await opsReload(); return null; }
     showToast('저장했습니다. 즉시 반영됩니다.', 'success');
@@ -4978,6 +4981,7 @@
 
   async function opsSaveTicket(id, forceStatus) {
     const t = (ops.tickets || []).find(function (x) { return x.id === id; });
+    ops.lastOwnWriteAt = Date.now();
     if (!t) return;
     const stEl = document.getElementById('opsTicketStatus');
     const rpEl = document.getElementById('opsTicketReply');
@@ -4993,6 +4997,7 @@
 
   async function opsCreateNotice() {
     const titleEl = document.getElementById('opsNoticeTitle');
+    ops.lastOwnWriteAt = Date.now();
     const contentEl = document.getElementById('opsNoticeContent');
     const levelEl = document.getElementById('opsNoticeLevel');
     const activeEl = document.getElementById('opsNoticeActive');
@@ -5010,6 +5015,7 @@
 
   async function opsToggleNotice(id) {
     const n = (ops.notices || []).find(function (x) { return x.id === id; });
+    ops.lastOwnWriteAt = Date.now();
     if (!n) return;
     const r = await sb.from('system_notices').update({ is_active: !n.is_active }).eq('id', id);
     if (r.error) { showToast('변경 실패: ' + (r.error.message || r.error), 'error'); return; }
@@ -5018,7 +5024,8 @@
   }
 
   async function opsDeleteNotice(id) {
-    const ok = await confirmModal({ title: '공지 삭제', message: '이 전체 공지를 삭제할까요? 되돌릴 수 없습니다.', okText: '삭제', danger: true });
+    const ok = await confirmModal(
+    ops.lastOwnWriteAt = Date.now();{ title: '공지 삭제', message: '이 전체 공지를 삭제할까요? 되돌릴 수 없습니다.', okText: '삭제', danger: true });
     if (!ok) return;
     const r = await sb.from('system_notices').delete().eq('id', id);
     if (r.error) { showToast('삭제 실패: ' + (r.error.message || r.error), 'error'); return; }
