@@ -79,7 +79,7 @@
   const REQ_FIELDS = { building: true, room: true, name: true };
 
   const FIELD_SYNONYMS = {
-    building: ['건물명', '건물', '주택명', '빌라명', '건물이름', '주택', '빌딩', '다가구명', '아파트명', '빌라', '건물명칭', '주택이름'],
+    building: ['건물명', '건물', '주택명', '빌라명', '건물이름', '주택', '빌딩', '다가구명', '아파트명', '빌라', '건물명칭', '주택이름', '동', '동명', '건물동'],
     room: ['호수', '호실', '호', '방번호', '세대', '룸', '호수번호', '세대호수'],
     name: ['세입자', '성명', '임차인', '이름', '세입자명', '임차인명', '입주자', '입주자명', '계약자', '계약자명', '세입자성명'],
     phone: ['연락처', '전화번호', '휴대폰', '휴대전화', '전화', '휴대폰번호', '핸드폰', '폰번호', '연락처번호', '휴대전화번호'],
@@ -2532,7 +2532,196 @@
      11. 엑셀 가져오기 · 내보내기 · 백업
      ============================================================ */
   let importState = null;
+  let _sheetSeq = 0;
 
+  /* ============================================================
+     11-A. 다중 파일 · 다중 시트 공통 도우미
+     ============================================================ */
+  const SHEET_MONTH_RE = /^((?:19|20)\d{2})\s*[-._\/년]?\s*(\d{1,2})\s*(?:월|월분)?$/;
+
+  function sheetMonthOnly(name) {
+    const m = SHEET_MONTH_RE.exec(String(name == null ? '' : name).trim());
+    if (!m) return '';
+    const mo = +m[2];
+    if (mo < 1 || mo > 12) return '';
+    return m[1] + '-' + pad2(mo);
+  }
+
+  function isGenericSheetName(name) {
+    const s = String(name == null ? '' : name).trim();
+    if (!s) return true;
+    const n = s.toLowerCase().replace(/\s+/g, '');
+    if (/^(sheet|시트)\d*$/.test(n)) return true;
+    if (/^(세입자|세입자목록|세입자리스트|세입자현황|세입자명단|관리비|관리비청구내역|관리비내역|관리비현황|청구내역|청구현황|업체설정|설정|작성안내|작성방법|사용안내|사용방법|안내|도움말|가이드|목록|데이터|내역|샘플|예시|설명|현황|명단|리스트|수납|수납현황|계약|계약현황|미납|납부|월별|전체|기본|자료|기타|기타시트|readme|guide|sample)$/.test(n)) return true;
+    if (/^(작성|사용|이용)(안내|설명|방법|가이드)$/.test(n)) return true;
+    return false;
+  }
+
+  // 시트 이름이 건물명 형태인지 (예: 해오름빌, 101동, 다온빌리지)
+  function isBuildingLikeName(name) {
+    const s = String(name == null ? '' : name).trim();
+    if (!s || s.length > 30) return false;
+    if (isGenericSheetName(s)) return false;
+    if (sheetMonthOnly(s)) return false;
+    if (/^\d+$/.test(s)) return false;
+    if (/^[0-9A-Za-z가-힣]{1,6}\s*동$/.test(s)) return true;   // 101동, A동
+    if (/(빌리지|빌라|빌|하우스|타운|맨션|아파트|주택|오피스텔|빌딩|파크|캐슬|하임|팰리스|리체|자이|래미안|힐스|포레|루체|센트럴|스카이|코아|휴먼|마을|홈스|스위트|가든|더샵|아이파크|위브|시티|밸리)/.test(s)) return true;
+    return false;
+  }
+
+  // 시트 이름에서 월(2026-11) · 건물명(해오름빌)을 뽑아냄
+  function parseSheetNameMeta(name) {
+    const raw = String(name == null ? '' : name).trim();
+    const out = { ym: '', building: '' };
+    if (!raw) return out;
+    const onlyYm = sheetMonthOnly(raw);
+    if (onlyYm) { out.ym = onlyYm; return out; }
+    const m = /((?:19|20)\d{2})\s*[-._\/년]\s*(\d{1,2})\s*월?(?:분)?/.exec(raw);
+    if (m) {
+      const mo = +m[2];
+      if (mo >= 1 && mo <= 12) out.ym = m[1] + '-' + pad2(mo);
+    }
+    if (out.ym) {
+      const rest = raw.replace(m[0], ' ').replace(/[._\-\/()\[\]]+/g, ' ').replace(/\s+/g, ' ').trim();
+      if (rest && !isGenericSheetName(rest) && !/^\d+$/.test(rest)) out.building = rest;
+      return out;
+    }
+    if (isBuildingLikeName(raw)) out.building = raw;
+    return out;
+  }
+
+  function cellToText(v) {
+    if (v == null) return '';
+    if (v instanceof Date) return isNaN(v.getTime()) ? '' : fmtDate(v);
+    return String(v).trim();
+  }
+
+  // 헤더 행 후보 조건: 2칸 이상, 셀 문자열이 짧고 안내문(번호·콜론) 형태가 아닐 것
+  function headerCandidateOk(row) {
+    if (!row) return false;
+    let nonEmpty = 0;
+    for (let i = 0; i < row.length; i++) {
+      const s = cellToText(row[i]);
+      if (!s) continue;
+      nonEmpty++;
+      if (s.length > 30) return false;
+      if (/^\s*\d+\s*[.)]\s*/.test(s)) return false;
+      if (/[:：]/.test(s) && s.length > 12) return false;
+    }
+    return nonEmpty >= 2;
+  }
+
+  function buildHeadersFromRow(row, maxCols) {
+    const headers = [];
+    for (let i = 0; i < maxCols; i++) {
+      const txt = row ? cellToText(row[i]) : '';
+      headers.push(txt || ('(열 ' + colLetter(i) + ')'));
+    }
+    return headers;
+  }
+
+  // 첫 15행 안에서 헤더 행을 자동 탐지 (제목 행이 위에 있어도 찾아냄)
+  function detectHeaderRow(aoa, maxCols, kind) {
+    const mapper = kind === 'bill' ? autoMapBillHeaders : autoMapHeaders;
+    const limit = Math.min(aoa.length, 15);
+    let best = null;
+    for (let r = 0; r < limit; r++) {
+      const row = aoa[r];
+      if (!headerCandidateOk(row)) continue;
+      const headers = buildHeadersFromRow(row, maxCols);
+      const mapping = mapper(headers);
+      const hit = {};
+      let score = 0;
+      mapping.forEach(function (f) {
+        if (!f || hit[f]) return;
+        hit[f] = true;
+        score += (f === 'ym' || f === 'room' || f === 'building' || f === 'name') ? 2 : 1;
+      });
+      if (hit.room) score += 1;
+      if (hit.ym) score += 1;
+      if (!best || score > best.score) best = { rowIdx: r, headers: headers, mapping: mapping, score: score, hit: hit };
+    }
+    if (!best || best.score < 4) return null;
+    if (kind === 'bill') {
+      if (!best.hit.room && !best.hit.ym) return null;
+    } else if (!best.hit.room && !best.hit.name) {
+      return null;
+    }
+    return best;
+  }
+
+  // 세입자 가져오기에 올라온 시트가 관리비 내역 시트인지 판별
+  function looksLikeBillSheet(headers) {
+    const bm = autoMapBillHeaders(headers);
+    const hit = {};
+    bm.forEach(function (f) { if (f) hit[f] = true; });
+    if (hit.ym) return true;
+    const itemKeys = ['water', 'electric', 'internet', 'parking', 'cleaning', 'other'];
+    let n = 0;
+    itemKeys.forEach(function (k) { if (hit[k]) n++; });
+    return n >= 2;
+  }
+
+  // 관리비 가져오기에 올라온 시트가 세입자 목록 시트인지 판별
+  function looksLikeTenantSheet(headers) {
+    const tm = autoMapHeaders(headers);
+    const hit = {};
+    tm.forEach(function (f) { if (f) hit[f] = true; });
+    return !!(hit.deposit || hit.rent || hit.leaseStart || hit.leaseEnd);
+  }
+
+  function isRepeatedHeaderRow(raw, headers) {
+    let hits = 0, total = 0;
+    for (let i = 0; i < headers.length; i++) {
+      const h = headers[i];
+      if (!h || /^\(열 [A-Z]+\)$/.test(h)) continue;
+      const cell = cellToText(raw[i]);
+      if (!cell) continue;
+      total++;
+      if (normHdr(cell) === normHdr(h)) hits++;
+    }
+    return total >= 2 && hits === total;
+  }
+
+  function countDataRows(aoa, headerRowIdx) {
+    let count = 0;
+    for (let r = headerRowIdx + 1; r < aoa.length; r++) {
+      const row = aoa[r];
+      if (!row) continue;
+      let has = false;
+      for (let c = 0; c < row.length; c++) { if (row[c] !== '' && row[c] != null) { has = true; break; } }
+      if (has) count++;
+    }
+    return count;
+  }
+
+  function multiSummaryHtml(st) {
+    const sheets = st.sheets || [];
+    const files = st.files || [];
+    const included = sheets.filter(function (s) { return s.included; });
+    const recognized = included.reduce(function (n, s) { return n + (s.dataRowCount || 0); }, 0);
+    const selectAction = st.selectAction || 'import-select-sheet';
+    return '' +
+      '<div class="multi-summary">' +
+        '<span class="multi-badge" id="' + esc(st.badgeId || 'importSummaryBadge') + '">총 ' + files.length + '개 파일 · ' + sheets.length + '개 시트 · ' + recognized + '건 인식</span>' +
+        '<ul class="sheet-chip-list">' +
+          sheets.map(function (s) {
+            const cls = 'sheet-chip ' + (s.included ? 'ok' : 'skip') + (s.id === st.activeId ? ' active' : '');
+            const inner = '<b>' + esc(s.label) + '</b><span>' +
+              (s.included ? ((s.dataRowCount || 0) + '건' + (s.warn ? ' · ' + esc(s.warn) : '')) : ('제외 · ' + esc(s.reason || '사용 안 함'))) +
+              '</span>';
+            if (s.included) {
+              return '<li><button type="button" class="' + cls + '" data-action="' + selectAction + '" data-sid="' + esc(s.id) + '" title="' + esc(s.label) + '">' + inner + '</button></li>';
+            }
+            return '<li><span class="' + cls + '" title="' + esc(s.label) + '">' + inner + '</span></li>';
+          }).join('') +
+        '</ul>' +
+      '</div>';
+  }
+
+  /* ============================================================
+     11-A-1. 세입자 엑셀 일괄 가져오기 (다중 파일 + 멀티 시트)
+     ============================================================ */
   function renderExcelTab() {
     const view = document.getElementById('view');
     if (ui.excelTab !== 'bills') ui.excelTab = 'tenants';
@@ -2548,12 +2737,12 @@
       gridHtml = '' +
         '<div class="excel-grid">' +
           '<div class="card">' +
-            '<div class="card-head"><div><h3>① 기존 세입자 리스트 가져오기</h3><p class="sub">한국어 헤더를 자동으로 인식해 열을 매칭합니다. 매핑은 다음 단계에서 수정할 수 있어요.</p></div></div>' +
+            '<div class="card-head"><div><h3>① 기존 세입자 리스트 가져오기</h3><p class="sub">한국어 헤더를 자동으로 인식해 열을 매칭합니다. <b>여러 파일을 한 번에</b> 올리거나 한 파일의 <b>모든 시트</b>를 자동으로 순회해 합칩니다. 매핑은 다음 단계에서 수정할 수 있어요.</p></div></div>' +
             '<div id="importDrop" class="dropzone">' +
               '<div class="dz-icon">📥</div>' +
-              '<b>엑셀 파일을 여기로 끌어다 놓으세요</b>' +
-              '<span>.xlsx · .xls · .csv 파일 지원</span>' +
-              '<label class="btn primary">파일 선택<input type="file" id="importFile" accept=".xlsx,.xls,.csv" hidden></label>' +
+              '<b>엑셀 파일을 여기로 끌어다 놓으세요 (여러 파일 동시 선택 가능)</b>' +
+              '<span>.xlsx · .xls · .csv 지원 · 모든 시트를 자동으로 순회해 병합합니다</span>' +
+              '<label class="btn primary">파일 선택<input type="file" id="importFile" accept=".xlsx,.xls,.csv" multiple hidden></label>' +
             '</div>' +
             '<div id="importPanel"></div>' +
           '</div>' +
@@ -2583,12 +2772,12 @@
       gridHtml = '' +
         '<div class="excel-grid">' +
           '<div class="card">' +
-            '<div class="card-head"><div><h3>② 관리비·수납 내역 가져오기</h3><p class="sub">기존에 쓰던 월별 관리비 부과·수납 내역 엑셀을 올려 과거 청구 기록을 한 번에 이관합니다. <b>청구월 · 건물명 · 호수</b>는 필수, 금액 항목·납부상태 등은 자동으로 매칭됩니다.</p></div></div>' +
+            '<div class="card-head"><div><h3>② 관리비·수납 내역 가져오기</h3><p class="sub">기존에 쓰던 월별 관리비 부과·수납 내역 엑셀을 올려 과거 청구 기록을 한 번에 이관합니다. <b>청구월 · 건물명 · 호수</b>는 필수, 금액 항목·납부상태 등은 자동으로 매칭됩니다. <b>여러 파일·모든 시트</b>를 자동으로 순회해 합치며, 시트 이름이 건물명(<b>해오름빌</b>)이거나 월(<b>2026-11</b>)이면 기본값으로 자동 연결합니다.</p></div></div>' +
             '<div id="billImportDrop" class="dropzone">' +
               '<div class="dz-icon">📥</div>' +
-              '<b>관리비·수납 내역 엑셀 파일을 여기로 끌어다 놓으세요</b>' +
-              '<span>.xlsx · .xls · .csv 파일 지원 · 예: 청구월, 건물명, 호수, 기본관리비, 수도, 전기, 인터넷, 주차, 청소, 기타, 합계(총청구액), 납부상태, 납부액</span>' +
-              '<label class="btn primary">파일 선택<input type="file" id="billImportFile" accept=".xlsx,.xls,.csv" hidden></label>' +
+              '<b>관리비·수납 내역 엑셀 파일을 여기로 끌어다 놓으세요 (여러 파일 동시 선택 가능)</b>' +
+              '<span>.xlsx · .xls · .csv 지원 · 예: 청구월, 건물명, 호수, 기본관리비, 수도, 전기, 인터넷, 주차, 청소, 기타, 합계(총청구액), 납부상태, 납부액</span>' +
+              '<label class="btn primary">파일 선택<input type="file" id="billImportFile" accept=".xlsx,.xls,.csv" multiple hidden></label>' +
             '</div>' +
             '<div id="billImportPanel"></div>' +
           '</div>' +
@@ -2618,7 +2807,7 @@
 
     view.innerHTML = '' +
       '<div class="page-head">' +
-        '<div><h2>엑셀 가져오기 · 내보내기</h2><p class="sub">기존에 쓰던 세입자 리스트와 관리비·수납 내역(엑셀·CSV)을 그대로 올려 이관하고, 전체 데이터를 백업하세요. 모든 처리는 브라우저 안에서 이뤄지며 파일이 외부로 전송되지 않습니다.</p></div>' +
+        '<div><h2>엑셀 가져오기 · 내보내기</h2><p class="sub">기존에 쓰던 세입자 리스트와 관리비·수납 내역(엑셀·CSV)을 그대로 올려 이관하고, 전체 데이터를 백업하세요. 여러 파일·여러 시트를 한 번에 올려도 자동으로 병합됩니다. 모든 처리는 브라우저 안에서 이뤄지며 파일이 외부로 전송되지 않습니다.</p></div>' +
       '</div>' +
       tabsHtml + gridHtml;
 
@@ -2626,7 +2815,7 @@
       const drop = view.querySelector('#importDrop');
       const fileInput = view.querySelector('#importFile');
       fileInput.addEventListener('change', function () {
-        if (fileInput.files && fileInput.files[0]) handleImportFile(fileInput.files[0]);
+        if (fileInput.files && fileInput.files.length) handleImportFiles(Array.prototype.slice.call(fileInput.files));
         fileInput.value = '';
       });
       ['dragenter', 'dragover'].forEach(function (ev) {
@@ -2637,15 +2826,15 @@
       });
       drop.addEventListener('drop', function (e) {
         e.preventDefault(); e.stopPropagation(); drop.classList.remove('dragging');
-        const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-        if (f) handleImportFile(f);
+        const fs = e.dataTransfer && e.dataTransfer.files ? Array.prototype.slice.call(e.dataTransfer.files) : [];
+        if (fs.length) handleImportFiles(fs);
       });
       renderImportPanel();
     } else {
       const billDrop = view.querySelector('#billImportDrop');
       const billFile = view.querySelector('#billImportFile');
       billFile.addEventListener('change', function () {
-        if (billFile.files && billFile.files[0]) handleBillImportFile(billFile.files[0]);
+        if (billFile.files && billFile.files.length) handleBillImportFiles(Array.prototype.slice.call(billFile.files));
         billFile.value = '';
       });
       ['dragenter', 'dragover'].forEach(function (ev) {
@@ -2656,54 +2845,106 @@
       });
       billDrop.addEventListener('drop', function (e) {
         e.preventDefault(); e.stopPropagation(); billDrop.classList.remove('dragging');
-        const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-        if (f) handleBillImportFile(f);
+        const fs = e.dataTransfer && e.dataTransfer.files ? Array.prototype.slice.call(e.dataTransfer.files) : [];
+        if (fs.length) handleBillImportFiles(fs);
       });
       renderBillImportPanel();
     }
   }
 
-  async function handleImportFile(file) {
-    if (!window.XLSX) { showToast('엑셀 모듈을 아직 불러오는 중입니다. 잠시 후 다시 시도해 주세요.', 'error'); return; }
-    if (!/\.(xlsx|xls|csv)$/i.test(file.name || '')) { showToast('엑셀(.xlsx, .xls) 또는 .csv 파일만 올릴 수 있습니다.', 'error'); return; }
-    try {
-      const buf = await file.arrayBuffer();
-      const wb = window.XLSX.read(buf, { type: 'array', cellDates: true });
-      if (!wb.SheetNames || !wb.SheetNames.length) throw new Error('시트가 없습니다.');
-      importState = {
-        fileName: file.name || '업로드 파일',
-        workbook: wb,
-        sheetNames: wb.SheetNames,
-        sheetName: wb.SheetNames[0],
-        mode: 'append',
-        aoa: [],
-        headers: [],
-        mapping: []
-      };
-      loadImportSheet();
-    } catch (err) {
-      console.error(err);
-      showToast('파일을 읽지 못했습니다: ' + (err && err.message ? err.message : err), 'error');
-    }
-  }
-
-  function loadImportSheet() {
-    if (!importState) return;
-    const ws = importState.workbook.Sheets[importState.sheetName];
+  function analyzeTenantSheet(fileName, sheetName, ws) {
     const aoa = window.XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '', blankrows: false });
     let maxCols = 0;
     aoa.forEach(function (r) { if (r && r.length > maxCols) maxCols = r.length; });
-    const headerRow = aoa[0] || [];
-    const headers = [];
-    for (let i = 0; i < maxCols; i++) {
-      const h = headerRow[i];
-      const txt = (h instanceof Date ? fmtDate(h) : String(h == null ? '' : h).trim());
-      headers.push(txt || ('(열 ' + colLetter(i) + ')'));
+    const meta = parseSheetNameMeta(sheetName);
+    const sh = {
+      id: 'ts' + (++_sheetSeq),
+      fileName: fileName || '업로드 파일',
+      sheetName: sheetName,
+      label: (fileName ? fileName + ' › ' : '') + sheetName,
+      aoa: aoa,
+      headerRowIdx: 0,
+      headers: [],
+      mapping: [],
+      defaultBuilding: meta.building || '',
+      included: false,
+      reason: '',
+      warn: '',
+      dataRowCount: 0
+    };
+    if (!aoa.length) { sh.reason = '빈 시트'; return sh; }
+    const det = detectHeaderRow(aoa, maxCols, 'tenant');
+    if (!det) { sh.reason = '헤더 행 인식 불가'; return sh; }
+    sh.headerRowIdx = det.rowIdx;
+    sh.headers = det.headers;
+    sh.mapping = det.mapping;
+    if (looksLikeBillSheet(sh.headers)) { sh.reason = '관리비 내역 시트로 판단되어 제외'; return sh; }
+    const count = countDataRows(aoa, det.rowIdx);
+    sh.dataRowCount = count;
+    if (!count) { sh.reason = '데이터 행 없음'; return sh; }
+    sh.included = true;
+    if (!det.hit.building && !sh.defaultBuilding) sh.warn = '건물명 열·기본값 없음 → 매핑 화면에서 입력';
+    else if (!det.hit.building && sh.defaultBuilding) sh.warn = '시트명 → 건물명 자동';
+    return sh;
+  }
+
+  async function handleImportFiles(fileList) {
+    if (!window.XLSX) { showToast('엑셀 모듈을 아직 불러오는 중입니다. 잠시 후 다시 시도해 주세요.', 'error'); return; }
+    const files = Array.prototype.slice.call(fileList || []).filter(Boolean);
+    if (!files.length) return;
+    const okFiles = files.filter(function (f) { return /\.(xlsx|xls|csv)$/i.test(f.name || ''); });
+    if (!okFiles.length) { showToast('엑셀(.xlsx, .xls) 또는 .csv 파일만 올릴 수 있습니다.', 'error'); return; }
+    const sheets = [];
+    const fileNames = [];
+    const failed = [];
+    for (let i = 0; i < okFiles.length; i++) {
+      const file = okFiles[i];
+      const fname = file.name || ('파일 ' + (i + 1));
+      try {
+        const buf = await file.arrayBuffer();
+        const wb = window.XLSX.read(buf, { type: 'array', cellDates: true });
+        if (!wb.SheetNames || !wb.SheetNames.length) throw new Error('시트가 없습니다.');
+        fileNames.push(fname);
+        wb.SheetNames.forEach(function (sn) {
+          try {
+            sheets.push(analyzeTenantSheet(fname, sn, wb.Sheets[sn]));
+          } catch (sheetErr) {
+            console.error(sheetErr);
+            sheets.push({ id: 'ts' + (++_sheetSeq), fileName: fname, sheetName: sn, label: fname + ' › ' + sn, aoa: [], headerRowIdx: 0, headers: [], mapping: [], defaultBuilding: '', included: false, reason: '시트 읽기 실패', warn: '', dataRowCount: 0 });
+          }
+        });
+      } catch (err) {
+        console.error(err);
+        failed.push(fname);
+      }
     }
-    importState.aoa = aoa;
-    importState.headers = headers;
-    importState.mapping = autoMapHeaders(headers);
+    if (!sheets.length) {
+      showToast('파일을 읽지 못했습니다' + (failed.length ? ': ' + failed.join(', ') : ''), 'error');
+      return;
+    }
+    const firstInc = sheets.find(function (s) { return s.included; }) || sheets[0];
+    importState = {
+      files: fileNames,
+      sheets: sheets,
+      activeId: firstInc ? firstInc.id : '',
+      mode: 'append'
+    };
     renderImportPanel();
+    const recognized = sheets.filter(function (s) { return s.included; }).reduce(function (n, s) { return n + (s.dataRowCount || 0); }, 0);
+    showToast('총 ' + fileNames.length + '개 파일 · ' + sheets.length + '개 시트 · ' + recognized + '건 인식' +
+      (failed.length ? ' · 읽기 실패 ' + failed.length + '개' : '') +
+      (files.length > okFiles.length ? ' · 엑셀 아님 ' + (files.length - okFiles.length) + '개 제외' : ''), 'success');
+  }
+
+  // 기존 단일 파일 호출 호환
+  function handleImportFile(file) { return handleImportFiles([file]); }
+
+  function activeImportSheet() {
+    if (!importState || !importState.sheets || !importState.sheets.length) return null;
+    let sh = importState.sheets.find(function (s) { return s.id === importState.activeId; });
+    if (!sh) sh = importState.sheets.find(function (s) { return s.included; }) || importState.sheets[0];
+    if (sh) importState.activeId = sh.id;
+    return sh;
   }
 
   function normHdr(s) { return String(s == null ? '' : s).toLowerCase().replace(/[\s_\-()\/\[\].]/g, ''); }
@@ -2792,49 +3033,57 @@
     return '입주';
   }
 
+  // 업로드된 모든 시트(포함 시트)에서 세입자 행을 병합해 만듬
   function buildImportRows() {
-    if (!importState) return [];
-    const aoa = importState.aoa || [];
-    const mapping = importState.mapping || [];
-    const idxOf = {};
-    mapping.forEach(function (f, i) { if (f && idxOf[f] == null) idxOf[f] = i; });
+    if (!importState || !importState.sheets) return [];
     const existingKeys = {};
     state.tenants.forEach(function (t) { existingKeys[buildingName(t.buildingId) + '|' + t.room] = true; });
     const seen = {};
     const rows = [];
-    for (let r = 1; r < aoa.length; r++) {
-      const raw = aoa[r];
-      if (!raw || raw.every(function (c) { return c === '' || c == null; })) continue;
-      const get = function (f) { return idxOf[f] != null ? raw[idxOf[f]] : ''; };
-      const rec = {
-        building: strVal(get('building')),
-        room: normalizeRoom(get('room')),
-        name: strVal(get('name')),
-        phone: normalizePhone(get('phone')),
-        deposit: toInt(get('deposit')),
-        rent: toInt(get('rent')),
-        baseFee: toInt(get('baseFee')),
-        leaseStart: dateToYmd(get('leaseStart')),
-        leaseEnd: dateToYmd(get('leaseEnd')),
-        status: normalizeStatus(get('status')),
-        rawStatus: strVal(get('status')),
-        errors: [],
-        dupFile: false,
-        dupExisting: false
-      };
-      if (!rec.building) rec.errors.push('건물명 누락');
-      if (!rec.room) rec.errors.push('호수 누락');
-      if (!rec.name) rec.errors.push('세입자명 누락');
-      if (rec.rawStatus && /공실|빈방|빈호실|비어/.test(rec.rawStatus)) rec.errors.push('공실 행 제외');
-      if (rec.leaseStart && rec.leaseEnd && rec.leaseStart > rec.leaseEnd) rec.errors.push('종료일이 시작일보다 빠름');
-      const key = rec.building + '|' + rec.room;
-      if (rec.building && rec.room) {
-        if (seen[key]) rec.dupFile = true;
-        if (existingKeys[key]) rec.dupExisting = true;
-        seen[key] = true;
+    importState.sheets.filter(function (s) { return s.included; }).forEach(function (sh) {
+      const aoa = sh.aoa || [];
+      const mapping = sh.mapping || [];
+      const idxOf = {};
+      mapping.forEach(function (f, i) { if (f && idxOf[f] == null) idxOf[f] = i; });
+      const defBuilding = String(sh.defaultBuilding || '').trim();
+      for (let r = sh.headerRowIdx + 1; r < aoa.length; r++) {
+        const raw = aoa[r];
+        if (!raw || raw.every(function (c) { return c === '' || c == null; })) continue;
+        if (isRepeatedHeaderRow(raw, sh.headers || [])) continue;
+        const get = function (f) { return idxOf[f] != null ? raw[idxOf[f]] : ''; };
+        const buildingCell = strVal(get('building'));
+        const rec = {
+          building: buildingCell || defBuilding,
+          buildingAuto: !buildingCell && !!defBuilding,
+          room: normalizeRoom(get('room')),
+          name: strVal(get('name')),
+          phone: normalizePhone(get('phone')),
+          deposit: toInt(get('deposit')),
+          rent: toInt(get('rent')),
+          baseFee: toInt(get('baseFee')),
+          leaseStart: dateToYmd(get('leaseStart')),
+          leaseEnd: dateToYmd(get('leaseEnd')),
+          status: normalizeStatus(get('status')),
+          rawStatus: strVal(get('status')),
+          sheetLabel: sh.label,
+          errors: [],
+          dupFile: false,
+          dupExisting: false
+        };
+        if (!rec.building) rec.errors.push('건물명 누락');
+        if (!rec.room) rec.errors.push('호수 누락');
+        if (!rec.name) rec.errors.push('세입자명 누락');
+        if (rec.rawStatus && /공실|빈방|빈호실|비어/.test(rec.rawStatus)) rec.errors.push('공실 행 제외');
+        if (rec.leaseStart && rec.leaseEnd && rec.leaseStart > rec.leaseEnd) rec.errors.push('종료일이 시작일보다 빠름');
+        const key = rec.building + '|' + rec.room;
+        if (rec.building && rec.room) {
+          if (seen[key]) rec.dupFile = true;
+          if (existingKeys[key]) rec.dupExisting = true;
+          seen[key] = true;
+        }
+        rows.push(rec);
       }
-      rows.push(rec);
-    }
+    });
     return rows;
   }
 
@@ -2842,12 +3091,12 @@
     const panel = document.getElementById('importPanel');
     if (!panel) return;
     if (!importState) {
-      panel.innerHTML = '<div class="import-empty">아직 불러온 파일이 없습니다. 파일을 올리면 <b>시트 선택 → 열(컬럼) 매핑 → 미리보기·검증 → 일괄 등록</b> 순서로 진행됩니다. 표준 양식은 오른쪽 <b>② 샘플 엑셀</b>에서 받을 수 있어요.</div>';
+      panel.innerHTML = '<div class="import-empty">아직 불러온 파일이 없습니다. 파일을 올리면 <b>모든 시트 자동 인식 → 열(컬럼) 매핑 → 미리보기·검증 → 일괄 등록</b> 순서로 진행됩니다. 여러 파일을 한 번에 올려도 시트별로 자동 병합됩니다. 표준 양식은 오른쪽 <b>② 샘플 엑셀</b>에서 받을 수 있어요.</div>';
       return;
     }
-    const aoa = importState.aoa || [];
-    const headers = importState.headers || [];
-    const mapping = importState.mapping || [];
+    const sheets = importState.sheets || [];
+    const includedSheets = sheets.filter(function (s) { return s.included; });
+    const sh = activeImportSheet();
     const parsed = buildImportRows();
     const errRows = parsed.filter(function (r) { return r.errors.length; });
     const dupFileRows = parsed.filter(function (r) { return !r.errors.length && r.dupFile; });
@@ -2857,16 +3106,36 @@
       if (importState.mode === 'append' && r.dupExisting) return false;
       return true;
     });
-    const mappedFields = {};
-    mapping.forEach(function (f, i) { if (f && mappedFields[f] == null) mappedFields[f] = i; });
-    const missingReq = ['building', 'room', 'name'].filter(function (f) { return mappedFields[f] == null; });
 
-    const sheetOptions = importState.sheetNames.map(function (s) {
-      return '<option value="' + esc(s) + '"' + (s === importState.sheetName ? ' selected' : '') + '>' + esc(s) + '</option>';
+    const fileNames = importState.files || [];
+    const fileChip = '' +
+      '<div class="file-chip">' +
+        '<span class="file-ico">📄</span>' +
+        '<div class="file-meta"><b>' + esc(fileNames.length > 2 ? (fileNames.slice(0, 2).join(', ') + ' 외 ' + (fileNames.length - 2) + '개') : fileNames.join(', ')) + '</b><span>' + esc(fileNames.join(' · ')) + '</span></div>' +
+        '<button type="button" class="btn sm ghost" data-action="clear-import">다른 파일</button>' +
+      '</div>';
+
+    const summary = multiSummaryHtml({ sheets: sheets, files: fileNames, activeId: sh ? sh.id : '', selectAction: 'import-select-sheet', badgeId: 'importSummaryBadge' });
+
+    if (!sh) {
+      panel.innerHTML = fileChip + summary +
+        '<div class="warn-box">인식 가능한 시트가 없습니다. 각 시트의 제외 사유를 확인해 주세요. (빈 시트 · 헤더 행 없음 · 관리비 내역 시트 등)</div>';
+      return;
+    }
+
+    const aoa = sh.aoa || [];
+    const headers = sh.headers || [];
+    const mapping = sh.mapping || [];
+    const firstDataRow = aoa[sh.headerRowIdx + 1] || [];
+
+    const selectable = includedSheets.length ? includedSheets : sheets;
+    const sheetOptions = selectable.map(function (s) {
+      return '<option value="' + esc(s.id) + '"' + (s.id === sh.id ? ' selected' : '') + '>' +
+        esc(s.label) + ' · ' + (s.included ? ((s.dataRowCount || 0) + '건') : ('제외: ' + (s.reason || ''))) + '</option>';
     }).join('');
 
     const mapRows = headers.map(function (h, i) {
-      const sample = aoa[1] ? aoa[1][i] : '';
+      const sample = firstDataRow ? firstDataRow[i] : '';
       const opts = ['<option value="">— 무시(사용 안 함) —</option>'].concat(FIELD_LIST.map(function (f) {
         return '<option value="' + f.key + '"' + (mapping[i] === f.key ? ' selected' : '') + '>' + f.label + (REQ_FIELDS[f.key] ? ' (필수)' : '') + '</option>';
       })).join('');
@@ -2877,6 +3146,14 @@
       '</div>';
     }).join('');
 
+    const mappedFields = {};
+    mapping.forEach(function (f, i) { if (f && mappedFields[f] == null) mappedFields[f] = i; });
+    const missingReq = ['building', 'room', 'name'].filter(function (f) {
+      if (mappedFields[f] != null) return false;
+      if (f === 'building' && String(sh.defaultBuilding || '').trim()) return false;
+      return true;
+    });
+
     const previewRows = parsed.slice(0, 40).map(function (r, i) {
       let tag, trClass = '';
       if (r.errors.length) { tag = '<span class="err-tag">오류: ' + esc(r.errors.join(', ')) + '</span>'; trClass = 'err-row'; }
@@ -2885,7 +3162,8 @@
       else { tag = '<span class="ok-tag">정상</span>'; }
       return '<tr class="' + trClass + '">' +
         '<td>' + (i + 1) + '</td>' +
-        '<td>' + esc(r.building || '-') + '</td>' +
+        '<td>' + esc(r.sheetLabel || '-') + '</td>' +
+        '<td>' + esc(r.building || '-') + (r.buildingAuto ? '<span class="row-note">시트명 자동</span>' : '') + '</td>' +
         '<td>' + esc(r.room || '-') + '</td>' +
         '<td>' + esc(r.name || '-') + '</td>' +
         '<td>' + esc(r.phone || '-') + '</td>' +
@@ -2900,30 +3178,35 @@
     }).join('');
 
     const appendNote = dupExistingRows.length ? ('기존 중복 ' + dupExistingRows.length + '건은 건너뜁니다.') : '';
+
     panel.innerHTML = '' +
-      '<div class="file-chip">' +
-        '<span class="file-ico">📄</span>' +
-        '<div class="file-meta"><b>' + esc(importState.fileName) + '</b><span>데이터 ' + Math.max(0, aoa.length - 1) + '행 · ' + headers.length + '개 열</span></div>' +
-        '<button type="button" class="btn sm ghost" data-action="clear-import">다른 파일</button>' +
-      '</div>' +
+      fileChip +
+      summary +
       '<div class="import-step">' +
-        '<div class="step-head"><span class="step-no">1</span><h4>시트 선택</h4></div>' +
+        '<div class="step-head"><span class="step-no">1</span><h4>시트 선택</h4>' +
+          '<span class="small muted">인식 시트 ' + includedSheets.length + '개 / 전체 ' + sheets.length + '개 · 시트마다 헤더 행을 자동 탐지해 병합합니다</span></div>' +
         '<select id="importSheet" class="input">' + sheetOptions + '</select>' +
       '</div>' +
+      (sh.included ? ('' +
       '<div class="import-step">' +
-        '<div class="step-head"><span class="step-no">2</span><h4>열(컬럼) 매핑</h4><span class="small muted">첫 행을 헤더로 인식했습니다. 드롭다운으로 수정하세요.</span></div>' +
+        '<div class="step-head"><span class="step-no">2</span><h4>열(컬럼) 매핑</h4>' +
+          '<span class="small muted">' + esc(sh.label) + ' · 헤더 ' + (sh.headerRowIdx + 1) + '행 · ' + headers.length + '개 열</span></div>' +
         '<div class="map-list">' + mapRows + '</div>' +
+        '<div class="default-map-row">' +
+          '<label for="importDefaultBuilding"><b>건물명 기본값 (스마트 보정)</b><span>건물명 열이 비었거나 열이 없을 때 이 값으로 채웁니다. 시트 이름이 건물명 형태(해오름빌 · 101동 등)면 자동으로 넣어 두었습니다.</span></label>' +
+          '<input id="importDefaultBuilding" class="input" type="text" value="' + esc(sh.defaultBuilding || '') + '" placeholder="예: 해오름빌">' +
+        '</div>' +
         (missingReq.length ? '<div class="warn-box">필수 항목이 매핑되지 않았습니다: ' + missingReq.map(function (f) { return FIELD_LABEL[f]; }).join(', ') + '</div>' : '') +
       '</div>' +
       '<div class="import-step">' +
         '<div class="step-head"><span class="step-no">3</span><h4>미리보기 · 검증</h4>' +
-          '<span class="small muted">등록 가능 <b>' + importable.length + '건</b>' +
+          '<span class="small muted">전체 시트 병합 · 등록 가능 <b>' + importable.length + '건</b>' +
           (errRows.length ? ' · 오류 ' + errRows.length + '건' : '') +
           (dupExistingRows.length ? ' · 기존 중복 ' + dupExistingRows.length + '건' : '') +
           (dupFileRows.length ? ' · 파일 내 중복 ' + dupFileRows.length + '건' : '') + '</span></div>' +
         '<div class="table-wrap preview-wrap"><table class="data-table preview-table">' +
-          '<thead><tr><th>#</th><th>건물명</th><th>호수</th><th>세입자명</th><th>연락처</th><th class="num">보증금</th><th class="num">월세</th><th class="num">기본관리비</th><th>계약시작일</th><th>계약종료일</th><th>상태</th><th>검증</th></tr></thead>' +
-          '<tbody>' + (previewRows || '<tr><td colspan="12" class="muted" style="text-align:center;padding:18px">표시할 행이 없습니다.</td></tr>') + '</tbody>' +
+          '<thead><tr><th>#</th><th>출처 (파일 › 시트)</th><th>건물명</th><th>호수</th><th>세입자명</th><th>연락처</th><th class="num">보증금</th><th class="num">월세</th><th class="num">기본관리비</th><th>계약시작일</th><th>계약종료일</th><th>상태</th><th>검증</th></tr></thead>' +
+          '<tbody>' + (previewRows || '<tr><td colspan="13" class="muted" style="text-align:center;padding:18px">표시할 행이 없습니다.</td></tr>') + '</tbody>' +
         '</table></div>' +
         (parsed.length > 40 ? '<p class="small muted" style="margin-top:6px">상위 40건만 표시합니다. (전체 ' + parsed.length + '건)</p>' : '') +
       '</div>' +
@@ -2943,7 +3226,7 @@
           '<span class="small muted">' + (importState.mode === 'append' ? appendNote : (state.tenants.length ? '기존 세입자 ' + state.tenants.length + '명과 청구 기록이 삭제됩니다.' : '빈 목록에 새로 등록합니다.')) + '</span>' +
           '<button type="button" class="btn primary lg" data-action="do-import"' + (importable.length === 0 ? ' disabled' : '') + '>✅ ' + importable.length + '건 세입자로 등록하기</button>' +
         '</div>' +
-      '</div>';
+      '</div>') : ('<div class="warn-box">선택한 시트는 제외되었습니다: ' + esc(sh.reason || '사용 안 함') + '</div>'));
   }
 
   function performImport() {
@@ -3139,13 +3422,114 @@
     return String(buildingNameStr || '').replace(/\s+/g, '').toLowerCase() + '|' + normalizeRoom(room).toLowerCase();
   }
 
-  function buildBillImportRows() {
-    if (!billImportState) return [];
-    const aoa = billImportState.aoa || [];
-    const mapping = billImportState.mapping || [];
-    const idxOf = {};
-    mapping.forEach(function (f, i) { if (f && idxOf[f] == null) idxOf[f] = i; });
+  function analyzeBillSheet(fileName, sheetName, ws) {
+    const aoa = window.XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '', blankrows: false });
+    let maxCols = 0;
+    aoa.forEach(function (r) { if (r && r.length > maxCols) maxCols = r.length; });
+    const meta = parseSheetNameMeta(sheetName);
+    const sh = {
+      id: 'bs' + (++_sheetSeq),
+      fileName: fileName || '업로드 파일',
+      sheetName: sheetName,
+      label: (fileName ? fileName + ' › ' : '') + sheetName,
+      aoa: aoa,
+      headerRowIdx: 0,
+      headers: [],
+      mapping: [],
+      defaultBuilding: meta.building || '',
+      defaultYm: meta.ym || '',
+      included: false,
+      reason: '',
+      warn: '',
+      dataRowCount: 0
+    };
+    if (!aoa.length) { sh.reason = '빈 시트'; return sh; }
+    const det = detectHeaderRow(aoa, maxCols, 'bill');
+    if (!det) { sh.reason = '헤더 행 인식 불가'; return sh; }
+    sh.headerRowIdx = det.rowIdx;
+    sh.headers = det.headers;
+    sh.mapping = det.mapping;
+    const hasYmCol = !!det.hit.ym;
+    if (!hasYmCol && !sh.defaultYm) {
+      if (looksLikeTenantSheet(sh.headers)) { sh.reason = '세입자 목록 시트로 판단되어 제외 (청구월 없음)'; return sh; }
+      const itemHits = ['base', 'water', 'electric', 'internet', 'parking', 'cleaning', 'other', 'total'].filter(function (k) { return det.hit[k]; }).length;
+      if (itemHits < 2) { sh.reason = '청구월 열·시트명 월 없음'; return sh; }
+      sh.warn = '청구월 기본값 입력 필요';
+    }
+    const count = countDataRows(aoa, det.rowIdx);
+    sh.dataRowCount = count;
+    if (!count) { sh.reason = '데이터 행 없음'; return sh; }
+    sh.included = true;
+    const warns = [];
+    if (sh.warn) warns.push(sh.warn);
+    if (!det.hit.ym && sh.defaultYm) warns.push('시트명 → 청구월 자동');
+    if (!det.hit.building && sh.defaultBuilding) warns.push('시트명 → 건물명 자동');
+    sh.warn = warns.join(' · ');
+    return sh;
+  }
 
+  async function handleBillImportFiles(fileList) {
+    if (!window.XLSX) { showToast('엑셀 모듈을 아직 불러오는 중입니다. 잠시 후 다시 시도해 주세요.', 'error'); return; }
+    const files = Array.prototype.slice.call(fileList || []).filter(Boolean);
+    if (!files.length) return;
+    const okFiles = files.filter(function (f) { return /\.(xlsx|xls|csv)$/i.test(f.name || ''); });
+    if (!okFiles.length) { showToast('엑셀(.xlsx, .xls) 또는 .csv 파일만 올릴 수 있습니다.', 'error'); return; }
+    const sheets = [];
+    const fileNames = [];
+    const failed = [];
+    for (let i = 0; i < okFiles.length; i++) {
+      const file = okFiles[i];
+      const fname = file.name || ('파일 ' + (i + 1));
+      try {
+        const buf = await file.arrayBuffer();
+        const wb = window.XLSX.read(buf, { type: 'array', cellDates: true });
+        if (!wb.SheetNames || !wb.SheetNames.length) throw new Error('시트가 없습니다.');
+        fileNames.push(fname);
+        wb.SheetNames.forEach(function (sn) {
+          try {
+            sheets.push(analyzeBillSheet(fname, sn, wb.Sheets[sn]));
+          } catch (sheetErr) {
+            console.error(sheetErr);
+            sheets.push({ id: 'bs' + (++_sheetSeq), fileName: fname, sheetName: sn, label: fname + ' › ' + sn, aoa: [], headerRowIdx: 0, headers: [], mapping: [], defaultBuilding: '', defaultYm: '', included: false, reason: '시트 읽기 실패', warn: '', dataRowCount: 0 });
+          }
+        });
+      } catch (err) {
+        console.error(err);
+        failed.push(fname);
+      }
+    }
+    if (!sheets.length) {
+      showToast('파일을 읽지 못했습니다' + (failed.length ? ': ' + failed.join(', ') : ''), 'error');
+      return;
+    }
+    const firstInc = sheets.find(function (s) { return s.included; }) || sheets[0];
+    billImportState = {
+      files: fileNames,
+      sheets: sheets,
+      activeId: firstInc ? firstInc.id : '',
+      mode: 'merge'
+    };
+    renderBillImportPanel();
+    const recognized = sheets.filter(function (s) { return s.included; }).reduce(function (n, s) { return n + (s.dataRowCount || 0); }, 0);
+    showToast('총 ' + fileNames.length + '개 파일 · ' + sheets.length + '개 시트 · ' + recognized + '건 인식' +
+      (failed.length ? ' · 읽기 실패 ' + failed.length + '개' : '') +
+      (files.length > okFiles.length ? ' · 엑셀 아님 ' + (files.length - okFiles.length) + '개 제외' : ''), 'success');
+  }
+
+  // 기존 단일 파일 호출 호환
+  function handleBillImportFile(file) { return handleBillImportFiles([file]); }
+
+  function activeBillImportSheet() {
+    if (!billImportState || !billImportState.sheets || !billImportState.sheets.length) return null;
+    let sh = billImportState.sheets.find(function (s) { return s.id === billImportState.activeId; });
+    if (!sh) sh = billImportState.sheets.find(function (s) { return s.included; }) || billImportState.sheets[0];
+    if (sh) billImportState.activeId = sh.id;
+    return sh;
+  }
+
+  // 업로드된 모든 시트(포함 시트)에서 관리비 행을 병합해 만듬
+  function buildBillImportRows() {
+    if (!billImportState || !billImportState.sheets) return [];
     const byKey = {};
     const byRoom = {};
     state.tenants.forEach(function (t) {
@@ -3158,166 +3542,135 @@
 
     const seen = {};
     const rows = [];
-    for (let r = 1; r < aoa.length; r++) {
-      const raw = aoa[r];
-      if (!raw || raw.every(function (c) { return c === '' || c == null; })) continue;
-      const get = function (f) { return idxOf[f] != null ? raw[idxOf[f]] : ''; };
-      const has = function (f) { return idxOf[f] != null; };
+    billImportState.sheets.filter(function (s) { return s.included; }).forEach(function (sh) {
+      const aoa = sh.aoa || [];
+      const mapping = sh.mapping || [];
+      const idxOf = {};
+      mapping.forEach(function (f, i) { if (f && idxOf[f] == null) idxOf[f] = i; });
+      const defBuilding = String(sh.defaultBuilding || '').trim();
+      const defYm = normalizeYm(sh.defaultYm || '');
+      for (let r = sh.headerRowIdx + 1; r < aoa.length; r++) {
+        const raw = aoa[r];
+        if (!raw || raw.every(function (c) { return c === '' || c == null; })) continue;
+        if (isRepeatedHeaderRow(raw, sh.headers || [])) continue;
+        const get = function (f) { return idxOf[f] != null ? raw[idxOf[f]] : ''; };
+        const has = function (f) { return idxOf[f] != null; };
 
-      const ym = normalizeYm(get('ym'));
-      const building = strVal(get('building'));
-      const room = normalizeRoom(get('room'));
-      const name = strVal(get('name'));
+        const rawYmCell = strVal(get('ym'));
+        const ym = normalizeYm(get('ym')) || defYm;
+        const buildingCell = strVal(get('building'));
+        const building = buildingCell || defBuilding;
+        const room = normalizeRoom(get('room'));
+        const name = strVal(get('name'));
 
-      const rec = {
-        rowNo: r + 1,
-        ym: ym, building: building, room: room, name: name,
-        tenantId: '', tenantName: '', tenantLabel: '', matchNote: '', existed: false,
-        items: {}, total: 0, rawTotal: 0, totalFallback: false,
-        status: 'unpaid', paid: 0, rawStatus: strVal(get('status')),
-        errors: [], warns: [], dupFile: false
-      };
+        const rec = {
+          rowNo: r + 1,
+          ym: ym, rawYm: rawYmCell, ymAuto: !rawYmCell && !!defYm,
+          building: building, buildingAuto: !buildingCell && !!defBuilding,
+          room: room, name: name,
+          sheetLabel: sh.label,
+          tenantId: '', tenantName: '', tenantLabel: '', matchNote: '', existed: false,
+          items: {}, total: 0, rawTotal: 0, totalFallback: false,
+          status: 'unpaid', paid: 0, rawStatus: strVal(get('status')),
+          errors: [], warns: [], dupFile: false
+        };
 
-      // 1) 항목별 금액 — 셀이 비어 있는지 여부를 기억
-      let anyItemCell = false;
-      let itemSum = 0;
-      BILL_ITEM_KEYS.forEach(function (k) {
-        const blank = idxOf[k] == null || isBlankCell(get(k));
-        if (!blank) anyItemCell = true;
-        const amt = blank ? 0 : toInt(get(k));
-        rec.items[k] = amt;
-        itemSum += amt;
-      });
-      const rawTotal = has('total') && !isBlankCell(get('total')) ? toInt(get('total')) : 0;
-      rec.rawTotal = rawTotal;
+        // 1) 항목별 금액 — 셀이 비어 있는지 여부를 기억
+        let anyItemCell = false;
+        let itemSum = 0;
+        BILL_ITEM_KEYS.forEach(function (k) {
+          const blank = idxOf[k] == null || isBlankCell(get(k));
+          if (!blank) anyItemCell = true;
+          const amt = blank ? 0 : toInt(get(k));
+          rec.items[k] = amt;
+          itemSum += amt;
+        });
+        const rawTotal = has('total') && !isBlankCell(get('total')) ? toInt(get('total')) : 0;
+        rec.rawTotal = rawTotal;
 
-      // 2) 필수값 · 세입자 매칭 (건물명 + 호수)
-      if (!ym) rec.errors.push('청구월 누락/형식 오류');
-      if (!room) rec.errors.push('호수 누락');
-      let tenant = null;
-      if (building && room) {
-        tenant = byKey[tenantMatchKey(building, room)] || null;
-        if (!tenant) rec.errors.push('세입자 미매칭 (' + building + ' ' + room + '호)');
-      } else if (!building && room) {
-        const cand = byRoom[normalizeRoom(room).toLowerCase()] || [];
-        if (cand.length === 1) { tenant = cand[0]; rec.matchNote = '건물명 없이 호수로 매칭'; }
-        else if (cand.length > 1) rec.errors.push('건물명 필요 (같은 호수 ' + cand.length + '세대)');
-        else rec.errors.push('호수로 세입자 미매칭 (' + room + '호)');
-      } else if (!building) rec.errors.push('건물명 누락');
-      if (tenant) {
-        rec.tenantId = tenant.id;
-        rec.tenantName = tenant.name;
-        rec.tenantLabel = buildingName(tenant.buildingId) + ' ' + tenant.room + '호';
-        if (name && tenant.name && name !== tenant.name) rec.warns.push('세입자명 다름: 파일 "' + name + '" / 등록 "' + tenant.name + '"');
-        rec.existed = !!(ym && state.bills[billKey(ym, tenant.id)]);
-      }
+        // 2) 필수값 · 세입자 매칭 (건물명 + 호수)
+        if (!ym) rec.errors.push('청구월 누락/형식 오류');
+        if (!room) rec.errors.push('호수 누락');
+        let tenant = null;
+        if (building && room) {
+          tenant = byKey[tenantMatchKey(building, room)] || null;
+          if (!tenant) rec.errors.push('세입자 미매칭 (' + building + ' ' + room + '호)');
+        } else if (!building && room) {
+          const cand = byRoom[normalizeRoom(room).toLowerCase()] || [];
+          if (cand.length === 1) { tenant = cand[0]; rec.matchNote = '건물명 없이 호수로 매칭'; }
+          else if (cand.length > 1) rec.errors.push('건물명 필요 (같은 호수 ' + cand.length + '세대)');
+          else rec.errors.push('호수로 세입자 미매칭 (' + room + '호)');
+        } else if (!building) rec.errors.push('건물명 누락');
+        if (tenant) {
+          rec.tenantId = tenant.id;
+          rec.tenantName = tenant.name;
+          rec.tenantLabel = buildingName(tenant.buildingId) + ' ' + tenant.room + '호';
+          if (name && tenant.name && name !== tenant.name) rec.warns.push('세입자명 다름: 파일 "' + name + '" / 등록 "' + tenant.name + '"');
+          rec.existed = !!(ym && state.bills[billKey(ym, tenant.id)]);
+        }
 
-      // 3) 금액 — 개별 항목이 하나도 없고 총청구액만 있으면 → 기본관리비에 반영
-      if (!anyItemCell && rawTotal > 0) {
-        rec.items.base = rawTotal;
-        itemSum = rawTotal;
-        rec.totalFallback = true;
-      }
-      rec.total = itemSum;
-      if (itemSum <= 0) rec.errors.push('금액 없음(항목·총청구액 모두 0)');
-      else if (!rec.totalFallback && has('total') && rawTotal > 0 && rawTotal !== itemSum) {
-        rec.warns.push('총청구액 ' + won(rawTotal) + '원 ≠ 항목 합계 ' + won(itemSum) + '원(항목 합계 기준 반영)');
-      }
+        // 3) 금액 — 개별 항목이 하나도 없고 총청구액만 있으면 → 기본관리비에 반영
+        if (!anyItemCell && rawTotal > 0) {
+          rec.items.base = rawTotal;
+          itemSum = rawTotal;
+          rec.totalFallback = true;
+        }
+        rec.total = itemSum;
+        if (itemSum <= 0) rec.errors.push('금액 없음(항목·총청구액 모두 0)');
+        else if (!rec.totalFallback && has('total') && rawTotal > 0 && rawTotal !== itemSum) {
+          rec.warns.push('총청구액 ' + won(rawTotal) + '원 ≠ 항목 합계 ' + won(itemSum) + '원(항목 합계 기준 반영)');
+        }
 
-      // 4) 납부 상태 · 수납액
-      const st = normalizeBillStatus(get('status'));
-      if (rec.rawStatus && !st) rec.warns.push('납부상태 "' + rec.rawStatus + '" 인식 불가 → 아래 규칙으로 처리');
-      const paidGiven = has('paid') && !isBlankCell(get('paid')) ? toInt(get('paid')) : null;
-      if (st === 'paid') {
-        rec.status = 'paid'; rec.paid = 0;
-      } else if (st === 'partial') {
-        if (paidGiven == null || paidGiven <= 0) {
-          rec.errors.push('부분납 금액 누락');
-        } else if (paidGiven >= itemSum) {
+        // 4) 납부 상태 · 수납액
+        const st = normalizeBillStatus(get('status'));
+        if (rec.rawStatus && !st) rec.warns.push('납부상태 "' + rec.rawStatus + '" 인식 불가 → 아래 규칙으로 처리');
+        const paidGiven = has('paid') && !isBlankCell(get('paid')) ? toInt(get('paid')) : null;
+        if (st === 'paid') {
           rec.status = 'paid'; rec.paid = 0;
-          rec.warns.push('수납액이 합계 이상 → 완납 처리');
-        } else { rec.status = 'partial'; rec.paid = paidGiven; }
-      } else {
-        if (paidGiven != null && paidGiven > 0) {
-          if (paidGiven >= itemSum) { rec.status = 'paid'; rec.paid = 0; }
-          else { rec.status = 'partial'; rec.paid = paidGiven; }
-          if (st === 'unpaid') rec.warns.push('미납인데 수납액 있음 → ' + (rec.status === 'paid' ? '완납' : '부분납') + ' 처리');
-          else rec.warns.push('납부상태 없음 → 수납액 기준 ' + (rec.status === 'paid' ? '완납' : '부분납') + ' 처리');
-        } else { rec.status = 'unpaid'; rec.paid = 0; }
-      }
+        } else if (st === 'partial') {
+          if (paidGiven == null || paidGiven <= 0) {
+            rec.errors.push('부분납 금액 누락');
+          } else if (paidGiven >= itemSum) {
+            rec.status = 'paid'; rec.paid = 0;
+            rec.warns.push('수납액이 합계 이상 → 완납 처리');
+          } else { rec.status = 'partial'; rec.paid = paidGiven; }
+        } else {
+          if (paidGiven != null && paidGiven > 0) {
+            if (paidGiven >= itemSum) { rec.status = 'paid'; rec.paid = 0; }
+            else { rec.status = 'partial'; rec.paid = paidGiven; }
+            if (st === 'unpaid') rec.warns.push('미납인데 수납액 있음 → ' + (rec.status === 'paid' ? '완납' : '부분납') + ' 처리');
+            else rec.warns.push('납부상태 없음 → 수납액 기준 ' + (rec.status === 'paid' ? '완납' : '부분납') + ' 처리');
+          } else { rec.status = 'unpaid'; rec.paid = 0; }
+        }
 
-      // 5) 파일 내 같은 월·세대 중복
-      if (rec.tenantId && ym) {
-        const k2 = ym + '|' + rec.tenantId;
-        if (seen[k2]) rec.dupFile = true;
-        seen[k2] = true;
+        // 5) 파일 내 같은 월·세대 중복 (여러 시트 병합 포함)
+        if (rec.tenantId && ym) {
+          const k2 = ym + '|' + rec.tenantId;
+          if (seen[k2]) rec.dupFile = true;
+          seen[k2] = true;
+        }
+        rows.push(rec);
       }
-      rows.push(rec);
-    }
+    });
     return rows;
-  }
-
-  async function handleBillImportFile(file) {
-    if (!window.XLSX) { showToast('엑셀 모듈을 아직 불러오는 중입니다. 잠시 후 다시 시도해 주세요.', 'error'); return; }
-    if (!/\.(xlsx|xls|csv)$/i.test(file.name || '')) { showToast('엑셀(.xlsx, .xls) 또는 .csv 파일만 올릴 수 있습니다.', 'error'); return; }
-    try {
-      const buf = await file.arrayBuffer();
-      const wb = window.XLSX.read(buf, { type: 'array', cellDates: true });
-      if (!wb.SheetNames || !wb.SheetNames.length) throw new Error('시트가 없습니다.');
-      let sheet = wb.SheetNames[0];
-      wb.SheetNames.forEach(function (n) { if (n === '관리비 청구내역') sheet = n; });
-      billImportState = {
-        fileName: file.name || '업로드 파일',
-        workbook: wb, sheetNames: wb.SheetNames, sheetName: sheet,
-        mode: 'merge', aoa: [], headers: [], mapping: []
-      };
-      loadBillImportSheet();
-      showToast('파일을 읽었습니다. 열 매핑과 미리보기를 확인하세요.');
-    } catch (err) {
-      console.error(err);
-      showToast('파일을 읽지 못했습니다: ' + (err && err.message ? err.message : err), 'error');
-    }
-  }
-
-  function loadBillImportSheet() {
-    if (!billImportState) return;
-    const ws = billImportState.workbook.Sheets[billImportState.sheetName];
-    const aoa = window.XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '', blankrows: false });
-    let maxCols = 0;
-    aoa.forEach(function (r) { if (r && r.length > maxCols) maxCols = r.length; });
-    const headerRow = aoa[0] || [];
-    const headers = [];
-    for (let i = 0; i < maxCols; i++) {
-      const h = headerRow[i];
-      const txt = (h instanceof Date ? fmtDate(h) : String(h == null ? '' : h).trim());
-      headers.push(txt || ('(열 ' + colLetter(i) + ')'));
-    }
-    billImportState.aoa = aoa;
-    billImportState.headers = headers;
-    billImportState.mapping = autoMapBillHeaders(headers);
-    renderBillImportPanel();
   }
 
   function renderBillImportPanel() {
     const panel = document.getElementById('billImportPanel');
     if (!panel) return;
     if (!billImportState) {
-      panel.innerHTML = '<div class="import-empty">아직 불러온 파일이 없습니다. 파일을 올리면 <b>시트 선택 → 열(컬럼) 매핑 → 미리보기·검증(월별 건수 · 세입자 매칭) → 일괄 반영</b> 순서로 진행됩니다. 표준 양식은 오른쪽 <b>관리비 내역 샘플 엑셀</b>에서 받을 수 있어요.</div>';
+      panel.innerHTML = '<div class="import-empty">아직 불러온 파일이 없습니다. 파일을 올리면 <b>모든 시트 자동 인식 → 열(컬럼) 매핑 → 미리보기·검증(월별 건수 · 세입자 매칭) → 일괄 반영</b> 순서로 진행됩니다. 여러 파일을 한 번에 올려도 시트별로 자동 병합됩니다. 표준 양식은 오른쪽 <b>관리비 내역 샘플 엑셀</b>에서 받을 수 있어요.</div>';
       return;
     }
-    const aoa = billImportState.aoa || [];
-    const headers = billImportState.headers || [];
-    const mapping = billImportState.mapping || [];
+    const sheets = billImportState.sheets || [];
+    const includedSheets = sheets.filter(function (s) { return s.included; });
+    const sh = activeBillImportSheet();
     const parsed = buildBillImportRows();
     const errRows = parsed.filter(function (r) { return r.errors.length; });
     const dupFileRows = parsed.filter(function (r) { return !r.errors.length && r.dupFile; });
     const importable = parsed.filter(function (r) { return !r.errors.length && !r.dupFile && r.tenantId; });
     const matched = parsed.filter(function (r) { return r.tenantId; }).length;
     const unmatched = errRows.filter(function (r) { return !r.tenantId && /미매칭|건물명 필요/.test(r.errors.join(' ')); }).length;
-
-    const mappedFields = {};
-    mapping.forEach(function (f, i) { if (f && mappedFields[f] == null) mappedFields[f] = i; });
-    const missingReq = ['ym', 'building', 'room'].filter(function (f) { return mappedFields[f] == null; });
 
     const byMonth = {};
     importable.forEach(function (r) { byMonth[r.ym] = (byMonth[r.ym] || 0) + 1; });
@@ -3327,12 +3680,35 @@
     let existingInMonths = 0;
     Object.keys(state.bills).forEach(function (k) { if (months.indexOf(k.split('|')[0]) >= 0) existingInMonths += 1; });
 
-    const sheetOptions = billImportState.sheetNames.map(function (s) {
-      return '<option value="' + esc(s) + '"' + (s === billImportState.sheetName ? ' selected' : '') + '>' + esc(s) + '</option>';
+    const fileNames = billImportState.files || [];
+    const fileChip = '' +
+      '<div class="file-chip">' +
+        '<span class="file-ico">📄</span>' +
+        '<div class="file-meta"><b>' + esc(fileNames.length > 2 ? (fileNames.slice(0, 2).join(', ') + ' 외 ' + (fileNames.length - 2) + '개') : fileNames.join(', ')) + '</b><span>' + esc(fileNames.join(' · ')) + '</span></div>' +
+        '<button type="button" class="btn sm ghost" data-action="clear-bill-import">다른 파일</button>' +
+      '</div>';
+
+    const summary = multiSummaryHtml({ sheets: sheets, files: fileNames, activeId: sh ? sh.id : '', selectAction: 'bill-import-select-sheet', badgeId: 'billImportSummaryBadge' });
+
+    if (!sh) {
+      panel.innerHTML = fileChip + summary +
+        '<div class="warn-box">인식 가능한 시트가 없습니다. 각 시트의 제외 사유를 확인해 주세요. (빈 시트 · 헤더 행 없음 · 세입자 목록 시트 등)</div>';
+      return;
+    }
+
+    const aoa = sh.aoa || [];
+    const headers = sh.headers || [];
+    const mapping = sh.mapping || [];
+    const firstDataRow = aoa[sh.headerRowIdx + 1] || [];
+
+    const selectable = includedSheets.length ? includedSheets : sheets;
+    const sheetOptions = selectable.map(function (s) {
+      return '<option value="' + esc(s.id) + '"' + (s.id === sh.id ? ' selected' : '') + '>' +
+        esc(s.label) + ' · ' + (s.included ? ((s.dataRowCount || 0) + '건') : ('제외: ' + (s.reason || ''))) + '</option>';
     }).join('');
 
     const mapRows = headers.map(function (h, i) {
-      const sample = aoa[1] ? aoa[1][i] : '';
+      const sample = firstDataRow ? firstDataRow[i] : '';
       const opts = ['<option value="">— 무시(사용 안 함) —</option>'].concat(BILL_FIELD_LIST.map(function (f) {
         return '<option value="' + f.key + '"' + (mapping[i] === f.key ? ' selected' : '') + '>' + f.label + (BILL_REQ_FIELDS[f.key] ? ' (필수)' : '') + '</option>';
       })).join('');
@@ -3342,6 +3718,15 @@
         '<select class="input map-select bill-map-select" data-bmap-col="' + i + '">' + opts + '</select>' +
       '</div>';
     }).join('');
+
+    const mappedFields = {};
+    mapping.forEach(function (f, i) { if (f && mappedFields[f] == null) mappedFields[f] = i; });
+    const missingReq = ['ym', 'building', 'room'].filter(function (f) {
+      if (mappedFields[f] != null) return false;
+      if (f === 'ym' && normalizeYm(sh.defaultYm || '')) return false;
+      if (f === 'building' && String(sh.defaultBuilding || '').trim()) return false;
+      return true;
+    });
 
     const previewRows = parsed.slice(0, 60).map(function (r, i) {
       let tag, trClass = '';
@@ -3355,8 +3740,9 @@
       }
       return '<tr class="' + trClass + '">' +
         '<td>' + (i + 1) + '</td>' +
-        '<td>' + esc(r.ym || '-') + '</td>' +
-        '<td>' + esc(r.building || '-') + '</td>' +
+        '<td>' + esc(r.sheetLabel || '-') + '</td>' +
+        '<td>' + esc(r.ym || '-') + (r.ymAuto ? '<span class="row-note">시트명 자동</span>' : '') + '</td>' +
+        '<td>' + esc(r.building || '-') + (r.buildingAuto ? '<span class="row-note">시트명 자동</span>' : '') + '</td>' +
         '<td>' + esc(r.room || '-') + '</td>' +
         '<td>' + esc(r.tenantName || r.name || '-') + '</td>' +
         BILL_ITEM_KEYS.map(function (k) { return '<td class="num">' + (r.items[k] ? won(r.items[k]) : '-') + '</td>'; }).join('') +
@@ -3376,34 +3762,41 @@
       : (months.length ? months.join(', ') + ' 의 기존 청구 내역 ' + existingInMonths + '건을 지우고 파일 내용으로 교체합니다.' : '덮어쓸 월이 없습니다.');
 
     panel.innerHTML = '' +
-      '<div class="file-chip">' +
-        '<span class="file-ico">📄</span>' +
-        '<div class="file-meta"><b>' + esc(billImportState.fileName) + '</b><span>데이터 ' + Math.max(0, aoa.length - 1) + '행 · ' + headers.length + '개 열</span></div>' +
-        '<button type="button" class="btn sm ghost" data-action="clear-bill-import">다른 파일</button>' +
-      '</div>' +
+      fileChip +
+      summary +
       '<div class="import-step">' +
         '<div class="step-head"><span class="step-no">1</span><h4>시트 선택</h4>' +
-          '<span class="small muted">전체 데이터 내보내기 파일이면 <b>관리비 청구내역</b> 시트를 선택하세요.</span></div>' +
+          '<span class="small muted">인식 시트 ' + includedSheets.length + '개 / 전체 ' + sheets.length + '개 · 시트 이름이 건물명(해오름빌)이거나 월(2026-11)이면 기본값으로 자동 연결합니다</span></div>' +
         '<select id="billImportSheet" class="input">' + sheetOptions + '</select>' +
       '</div>' +
+      (sh.included ? ('' +
       '<div class="import-step">' +
-        '<div class="step-head"><span class="step-no">2</span><h4>열(컬럼) 매핑</h4><span class="small muted">첫 행을 헤더로 인식했습니다. 드롭다운으로 수정하세요.</span></div>' +
+        '<div class="step-head"><span class="step-no">2</span><h4>열(컬럼) 매핑</h4>' +
+          '<span class="small muted">' + esc(sh.label) + ' · 헤더 ' + (sh.headerRowIdx + 1) + '행 · ' + headers.length + '개 열</span></div>' +
         '<div class="map-list">' + mapRows + '</div>' +
+        '<div class="default-map-row">' +
+          '<label for="billImportDefaultBuilding"><b>건물명 기본값 (스마트 보정)</b><span>건물명 칸이 비었거나 열이 없을 때 적용합니다. 시트 이름이 건물명 형태면 자동으로 넣어 두었습니다.</span></label>' +
+          '<input id="billImportDefaultBuilding" class="input" type="text" value="' + esc(sh.defaultBuilding || '') + '" placeholder="예: 해오름빌">' +
+        '</div>' +
+        '<div class="default-map-row">' +
+          '<label for="billImportDefaultYm"><b>청구월 기본값 (스마트 보정)</b><span>청구월 칸이 비었거나 열이 없을 때 적용합니다. 시트 이름이 <b>2026-11</b> 같은 월 표기면 자동으로 넣어 두었습니다.</span></label>' +
+          '<input id="billImportDefaultYm" class="input" type="text" value="' + esc(sh.defaultYm || '') + '" placeholder="예: 2026-11">' +
+        '</div>' +
         '<p class="small muted" style="margin-top:8px">💡 개별 항목(기본관리비·수도·…)이 비어 있고 <b>총청구액(합계)</b>만 있으면 그 총액을 <b>기본관리비</b>로 반영합니다. 청구월은 <code>2026-11</code>·<code>2026.11</code>·<code>202611</code> 모두 인식합니다.</p>' +
         (missingReq.length ? '<div class="warn-box">필수 항목이 매핑되지 않았습니다: ' + missingReq.map(function (f) { return BILL_FIELD_LABEL[f]; }).join(', ') + '</div>' : '') +
       '</div>' +
       '<div class="import-step">' +
         '<div class="step-head"><span class="step-no">3</span><h4>미리보기 · 검증</h4>' +
-          '<span class="small muted">반영 가능 <b>' + importable.length + '건</b>' +
+          '<span class="small muted">전체 시트 병합 · 반영 가능 <b>' + importable.length + '건</b>' +
           (unmatched ? ' · 미매칭 ' + unmatched + '건' : '') +
           (errRows.length ? ' · 오류 ' + errRows.length + '건' : '') +
           (dupFileRows.length ? ' · 파일 내 중복 ' + dupFileRows.length + '건' : '') + '</span></div>' +
         '<div class="month-chips"><span class="month-chip-label">월별 건수</span>' + monthChips + '<span class="month-chip alt">세입자 매칭 ' + matched + '건</span></div>' +
         '<div class="table-wrap preview-wrap"><table class="data-table preview-table bill-preview-table">' +
-          '<thead><tr><th>#</th><th>청구월</th><th>건물명</th><th>호수</th><th>세입자</th>' +
+          '<thead><tr><th>#</th><th>출처 (파일 › 시트)</th><th>청구월</th><th>건물명</th><th>호수</th><th>세입자</th>' +
           BILL_ITEM_KEYS.map(function (k) { return '<th class="num">' + esc(BILL_FIELD_LABEL[k]) + '</th>'; }).join('') +
           '<th class="num">합계</th><th>납부상태</th><th>검증 · 매칭</th></tr></thead>' +
-          '<tbody>' + (previewRows || '<tr><td colspan="15" class="muted" style="text-align:center;padding:18px">표시할 행이 없습니다.</td></tr>') + '</tbody>' +
+          '<tbody>' + (previewRows || '<tr><td colspan="16" class="muted" style="text-align:center;padding:18px">표시할 행이 없습니다.</td></tr>') + '</tbody>' +
         '</table></div>' +
         (parsed.length > 60 ? '<p class="small muted" style="margin-top:6px">상위 60건만 표시합니다. (전체 ' + parsed.length + '건)</p>' : '') +
       '</div>' +
@@ -3423,7 +3816,7 @@
           '<span class="small muted">' + esc(modeNote) + '</span>' +
           '<button type="button" class="btn primary lg" data-action="do-bill-import"' + (importable.length === 0 ? ' disabled' : '') + '>✅ ' + importable.length + '건 관리비 내역 반영하기</button>' +
         '</div>' +
-      '</div>';
+      '</div>') : ('<div class="warn-box">선택한 시트는 제외되었습니다: ' + esc(sh.reason || '사용 안 함') + '</div>'));
   }
 
   function performBillImport() {
@@ -5235,6 +5628,18 @@
         importState = null;
         renderImportPanel();
         break;
+      case 'import-select-sheet':
+        if (importState && el.dataset.sid) {
+          importState.activeId = el.dataset.sid;
+          renderImportPanel();
+        }
+        break;
+      case 'bill-import-select-sheet':
+        if (billImportState && el.dataset.sid) {
+          billImportState.activeId = el.dataset.sid;
+          renderBillImportPanel();
+        }
+        break;
       case 'excel-tab':
         ui.excelTab = el.dataset.xtab === 'bills' ? 'bills' : 'tenants';
         renderExcelTab();
@@ -5307,7 +5712,7 @@
       updateTenantTable();
       return;
     }
-    if (el.id === 'importFile') return; // change handled by direct listener
+    if (el.id === 'importFile' || el.id === 'billImportFile') return; // change handled by direct listener
     if (el.id === 'restoreJsonFile') {
       const f = el.files && el.files[0];
       el.value = '';
@@ -5316,24 +5721,46 @@
     }
     if (el.id === 'importSheet') {
       if (!importState) return;
-      importState.sheetName = el.value;
-      loadImportSheet();
+      importState.activeId = el.value;
+      renderImportPanel();
+      return;
+    }
+    if (el.id === 'importDefaultBuilding') {
+      const sh = activeImportSheet();
+      if (!sh) return;
+      sh.defaultBuilding = el.value.trim();
+      renderImportPanel();
       return;
     }
     if (el.id === 'billImportSheet') {
       if (!billImportState) return;
-      billImportState.sheetName = el.value;
-      loadBillImportSheet();
+      billImportState.activeId = el.value;
+      renderBillImportPanel();
+      return;
+    }
+    if (el.id === 'billImportDefaultBuilding') {
+      const sh = activeBillImportSheet();
+      if (!sh) return;
+      sh.defaultBuilding = el.value.trim();
+      renderBillImportPanel();
+      return;
+    }
+    if (el.id === 'billImportDefaultYm') {
+      const sh = activeBillImportSheet();
+      if (!sh) return;
+      sh.defaultYm = el.value.trim();
+      renderBillImportPanel();
       return;
     }
     if (el.matches('[data-bmap-col]')) {
-      if (!billImportState) return;
+      const sh = activeBillImportSheet();
+      if (!sh) return;
       const col = Number(el.dataset.bmapCol);
       const val = el.value;
       if (val) {
-        billImportState.mapping = billImportState.mapping.map(function (f, i) { return (i !== col && f === val) ? '' : f; });
+        sh.mapping = sh.mapping.map(function (f, i) { return (i !== col && f === val) ? '' : f; });
       }
-      billImportState.mapping[col] = val;
+      sh.mapping[col] = val;
       renderBillImportPanel();
       return;
     }
@@ -5344,15 +5771,15 @@
       return;
     }
     if (el.matches('[data-map-col]')) {
-      if (!importState) return;
+      const sh = activeImportSheet();
+      if (!sh) return;
       const col = Number(el.dataset.mapCol);
       const val = el.value;
-      const prev = importState.mapping[col];
       if (val) {
         // 같은 필드가 다른 열에 이미 매핑돼 있으면 해제
-        importState.mapping = importState.mapping.map(function (f, i) { return (i !== col && f === val) ? '' : f; });
+        sh.mapping = sh.mapping.map(function (f, i) { return (i !== col && f === val) ? '' : f; });
       }
-      importState.mapping[col] = val;
+      sh.mapping[col] = val;
       renderImportPanel();
       return;
     }
