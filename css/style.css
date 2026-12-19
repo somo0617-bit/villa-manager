@@ -453,6 +453,70 @@ input[type=number] { -moz-appearance: textfield; appearance: textfield; }
 .mode-card.active { border-color: var(--blue); background: #f5f9ff; }
 .import-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
 
+/* ---------- 엑셀 가져오기 하위 탭 · 관리비 내역 이관 ---------- */
+.xtabs { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+.xtab {
+  display: inline-flex; align-items: center; gap: 8px;
+  border: 1.5px solid var(--line); background: #fff; color: var(--text-2);
+  padding: 10px 16px; border-radius: 12px; font-weight: 800; font-size: 14px;
+  cursor: pointer; transition: all 0.15s;
+}
+.xtab:hover { border-color: #b9c8e2; }
+.xtab .xtab-no { width: 20px; height: 20px; border-radius: 50%; background: #e4ecfb; color: var(--blue-dark); font-size: 11.5px; font-weight: 800; display: inline-flex; align-items: center; justify-content: center; }
+.xtab.active { background: var(--navy); border-color: var(--navy); color: #fff; }
+.xtab.active .xtab-no { background: rgba(255, 255, 255, 0.22); color: #fff; }
+.bill-map-select { width: 172px !important; flex: 0 0 172px; }
+.month-chips { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+.month-chip-label { font-size: 12px; font-weight: 800; color: var(--muted); }
+.month-chip { display: inline-flex; align-items: center; gap: 5px; background: var(--blue-soft); color: var(--blue-dark); border: 1px solid var(--blue-line); border-radius: 999px; padding: 4px 11px; font-size: 12.5px; font-weight: 700; }
+.month-chip b { font-weight: 800; }
+.month-chip.alt { background: #eef7f2; color: var(--green); border-color: #bfe3d1; }
+.bill-preview-table td.verify-cell { white-space: normal; min-width: 150px; }
+.bill-preview-table .row-note { display: block; font-size: 11px; color: var(--muted); font-weight: 700; }
+.bill-preview-table .warn-tag { display: block; font-size: 11px; color: var(--amber); font-weight: 800; white-space: normal; max-width: 260px; }
+.field-help { font-size: 11.5px; font-weight: 600; color: var(--muted); line-height: 1.45; }
+
+/* ---------- OCR 영수증·종이고지서 인식 모달 ---------- */
+.modal.ocr-modal { max-width: 1060px; }
+.ocr-top { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 12px; }
+.ocr-top .field-inline .input { min-width: 170px; }
+.ocr-grid { display: grid; grid-template-columns: 0.9fr 1.1fr; gap: 16px; align-items: start; }
+.ocr-drop { padding: 18px 12px; }
+.ocr-drop b { font-size: 13.5px; }
+.ocr-progress { margin-top: 10px; }
+.ocr-progress .progress { margin-bottom: 5px; }
+.ocr-err { margin-top: 10px; }
+.ocr-sample-note { margin-top: 8px; }
+.ocr-preview { margin-top: 10px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: #f8fafc; }
+.ocr-preview img { display: block; width: 100%; height: auto; }
+.ocr-raw { margin-top: 8px; background: #f8fafc; border: 1px solid var(--line-2); border-radius: 10px; padding: 8px 10px; }
+.ocr-raw summary { cursor: pointer; font-size: 12.5px; font-weight: 800; color: var(--text-2); }
+.ocr-raw pre { margin-top: 6px; font-size: 12px; white-space: pre-wrap; word-break: break-all; color: var(--text-2); max-height: 180px; overflow: auto; font-family: inherit; line-height: 1.5; }
+.ocr-card { border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin-bottom: 12px; background: #fff; }
+.ocr-card .step-head { margin-bottom: 8px; }
+.ocr-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; }
+.ocr-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 800; color: var(--muted); }
+.ocr-field .input { font-weight: 700; }
+.ocr-tenant-select { font-weight: 700; margin-bottom: 8px; }
+.ocr-no-match, .ocr-no-bill { background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 10px; padding: 10px 12px; font-size: 12.5px; color: var(--muted); }
+.ocr-match-card { background: #f7faff; border: 1px solid var(--blue-line); border-radius: 12px; padding: 10px 12px; }
+.ocr-match-top { display: flex; align-items: baseline; gap: 8px; }
+.ocr-match-top b { font-size: 17px; color: var(--navy); font-weight: 800; }
+.ocr-match-top span { font-size: 13.5px; color: var(--text-2); font-weight: 700; }
+.ocr-match-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 8px; }
+.ocr-match-grid > div { background: #fff; border: 1px solid var(--line-2); border-radius: 9px; padding: 6px 8px; }
+.ocr-match-grid span { display: block; font-size: 11px; font-weight: 700; color: var(--muted); }
+.ocr-match-grid b { font-size: 14.5px; color: var(--navy); font-weight: 800; }
+.ocr-match-grid b.red { color: var(--red); }
+.ocr-match-grid b.green { color: var(--green); }
+.ocr-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.ocr-actions .btn { flex: 1 1 auto; }
+.ocr-hint { margin-top: 6px; }
+@media (max-width: 860px) {
+  .ocr-grid { grid-template-columns: 1fr; }
+  .ocr-match-grid { grid-template-columns: 1fr 1fr; }
+}
+
 /* ---------- 설정 ---------- */
 .settings-grid { display: grid; grid-template-columns: 1.3fr 1fr; gap: 16px; align-items: start; }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 14px; }
@@ -623,15 +687,55 @@ body.tenant-mode { background: linear-gradient(180deg, #eaf0fa 0%, #f4f7fc 300px
 .invalid-card h2 { font-size: 18px; color: #0b1f3f; margin-bottom: 8px; }
 .invalid-card p { color: #667085; font-size: 13.5px; line-height: 1.6; }
 
-/* ---------- 인쇄 ---------- */
+/* ---------- 인쇄 (어르신 은행 납부용 큰 글씨 고지서) ---------- */
 #printArea { display: none; }
+.print-doc { color: #0b1f3f; font-family: var(--font); max-width: 190mm; margin: 0 auto; padding: 4mm 2mm; }
+.pd-head { text-align: center; border-bottom: 3px solid #0b1f3f; padding-bottom: 10px; }
+.pd-co { font-size: 17px; font-weight: 700; color: #475467; }
+.pd-h1 { font-size: 34px; font-weight: 800; letter-spacing: -0.02em; margin-top: 2px; }
+.pd-ym { font-size: 17px; color: #344054; margin-top: 4px; }
+.pd-paid { color: #0f8a5f; }
+.pd-target { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-top: 14px; padding: 4px 2px; }
+.pd-room { font-size: 26px; font-weight: 600; }
+.pd-room b { font-size: 40px; font-weight: 800; }
+.pd-name { font-size: 26px; font-weight: 700; }
+.pd-amount { margin-top: 8px; border: 3px solid #0b1f3f; border-radius: 14px; padding: 10px 18px; text-align: center; }
+.pd-amount-label { font-size: 17px; font-weight: 700; color: #475467; }
+.pd-amount-num { font-size: 56px; font-weight: 800; letter-spacing: -0.03em; line-height: 1.15; }
+.pd-amount-num small { font-size: 24px; font-weight: 700; margin-left: 4px; }
+.pd-bank { margin-top: 12px; border: 2px dashed #2563eb; border-radius: 14px; padding: 10px 16px 12px; background: #f5f9ff; }
+.pd-bank-title { font-size: 16px; font-weight: 800; color: #1d4ed8; margin-bottom: 6px; }
+.pd-bank-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 18px; }
+.pd-brow { display: flex; align-items: baseline; gap: 10px; border-bottom: 1px solid #dbe6fb; padding: 3px 0; }
+.pd-brow span { flex: 0 0 72px; font-size: 14px; font-weight: 700; color: #475467; }
+.pd-brow b { font-size: 21px; font-weight: 800; color: #0b1f3f; word-break: break-all; }
+.pd-brow b.pd-acc { font-size: 25px; }
+.pd-brow b.pd-depositor, .pd-brow b.pd-amt { font-size: 23px; }
+.pd-elder { margin-top: 8px; font-size: 15px; line-height: 1.5; color: #1e3a8a; font-weight: 700; }
+.pd-items { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 16px; }
+.pd-items td { padding: 5px 4px; border-bottom: 1px solid #e3e8f0; }
+.pd-items td:last-child { text-align: right; font-weight: 700; }
+.pd-items tfoot td { border-top: 2px solid #0b1f3f; border-bottom: 0; font-weight: 800; font-size: 18px; }
+.pd-ocr-zone { margin-top: 14px; border: 2px solid #0b1f3f; border-radius: 12px; padding: 10px 14px 12px; }
+.pd-ocr-title { font-size: 15px; font-weight: 800; color: #0b1f3f; letter-spacing: 0.02em; margin-bottom: 6px; }
+.pd-ocr-wrap { display: flex; align-items: center; gap: 14px; }
+.pd-ocr-main { flex: 1; min-width: 0; }
+.pd-ocr-line { font-family: 'Courier New', Consolas, monospace; font-size: 30px; font-weight: 800; letter-spacing: 0.12em; color: #000; background: #fff; border: 1px solid #0b1f3f; border-radius: 6px; padding: 6px 10px; text-align: center; white-space: nowrap; }
+.pd-ocr-caption { font-size: 12.5px; color: #475467; margin-top: 4px; }
+.pd-ocr-hint { font-size: 13px; color: #344054; margin-top: 3px; line-height: 1.45; }
+.pd-ocr-note { font-size: 12.5px; color: #b45309; font-weight: 700; margin-top: 4px; }
+.pd-slip-title { font-size: 16px; font-weight: 800; color: #0b1f3f; }
+.pd-qr-box { flex: 0 0 auto; text-align: center; }
+.pd-qr { width: 120px; height: 120px; image-rendering: pixelated; display: block; margin: 0 auto; }
+.pd-qr-box span { display: block; font-size: 11.5px; font-weight: 700; color: #475467; margin-top: 2px; }
+.pd-memo { margin-top: 10px; font-size: 13px; color: #475467; }
+.pd-foot { margin-top: 10px; text-align: center; font-size: 14px; font-weight: 700; color: #344054; }
 @media print {
   html, body { background: #ffffff !important; }
   body > *:not(#printArea) { display: none !important; }
   #printArea { display: block !important; padding: 0; }
-  #printArea .bill-card { width: 390px; max-width: 390px; margin: 0 auto; border-radius: 0; box-shadow: none; border: 0; }
-  #printArea .bill-card .bc-top { border-radius: 0; }
-  #printArea [data-html2canvas-ignore] { display: none !important; }
+  #printArea .print-doc { max-width: none; padding: 0; }
+  #printArea .pd-bank, #printArea .pd-amount, #printArea .pd-ocr-zone { break-inside: avoid; }
   @page { size: A4; margin: 12mm; }
 }
 

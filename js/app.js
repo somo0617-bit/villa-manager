@@ -57,6 +57,45 @@
     status: ['상태', '거주상태', '입주상태', '계약상태', '입주여부']
   };
 
+  /* ---------- 관리비·수납 내역 엑셀 이관용 필드 ---------- */
+  const BILL_FIELD_LIST = [
+    { key: 'ym', label: '청구월' },
+    { key: 'building', label: '건물명' },
+    { key: 'room', label: '호수' },
+    { key: 'name', label: '세입자명 (참고)' },
+    { key: 'base', label: '기본관리비' },
+    { key: 'water', label: '수도' },
+    { key: 'electric', label: '전기' },
+    { key: 'internet', label: '인터넷' },
+    { key: 'parking', label: '주차' },
+    { key: 'cleaning', label: '청소' },
+    { key: 'other', label: '기타' },
+    { key: 'total', label: '총청구액 (합계)' },
+    { key: 'status', label: '납부상태' },
+    { key: 'paid', label: '부분납금액 (수납액)' }
+  ];
+  const BILL_FIELD_LABEL = {};
+  BILL_FIELD_LIST.forEach(function (f) { BILL_FIELD_LABEL[f.key] = f.label; });
+  const BILL_REQ_FIELDS = { ym: true, building: true, room: true };
+  const BILL_ITEM_KEYS = ['base', 'water', 'electric', 'internet', 'parking', 'cleaning', 'other'];
+
+  const BILL_FIELD_SYNONYMS = {
+    ym: ['청구월', '청구년월', '청구연월', '부과월', '부과년월', '부과연월', '관리비월', '고지월', '기준월', '해당월', '청구월분', '부과월분', '년월', '연월', '월분'],
+    building: ['건물명', '건물', '주택명', '빌라명', '건물이름', '주택', '빌딩', '다가구명', '아파트명', '빌라', '건물명칭', '주택이름', '동'],
+    room: ['호수', '호실', '호', '방번호', '세대', '룸', '호수번호', '세대호수'],
+    name: ['세입자명', '세입자', '성명', '임차인', '이름', '입주자', '입주자명', '계약자', '계약자명', '임차인명', '세입자성명'],
+    base: ['기본관리비', '기본관리비용', '기본관리', '일반관리비', '기본료', '관리비기본', '관리비'],
+    water: ['수도', '수도비', '상수도', '수도료', '상하수도', '수도요금', '상수도료'],
+    electric: ['전기', '전기비', '전기료', '전기요금', '전력', '전력비'],
+    internet: ['인터넷', '인터넷비', '인터넷료', '통신비', '인터넷요금', '와이파이'],
+    parking: ['주차', '주차비', '주차료', '주차요금'],
+    cleaning: ['청소', '청소비', '청소료', '청소요금', '위생비'],
+    other: ['기타', '기타비', '기타금액', '기타관리비', '기타요금', '잡비'],
+    total: ['합계', '총청구액', '청구합계', '총액', '청구액', '총관리비', '관리비합계', '청구총액', '합계금액', '총부과액', '부과합계', '총금액', '청구금액', '부과액', '월합계', '총합계'],
+    status: ['납부상태', '납부여부', '수납상태', '수납여부', '납기상태', '상태', '납부결과', '수납결과'],
+    paid: ['부분납금액', '납부액', '수납액', '납부금액', '수납금액', '실수납액', '입금액', '납입액', '수납된금액', '납부한금액', '실납부액']
+  };
+
   const WD = ['일', '월', '화', '수', '목', '금', '토'];
 
   function pad2(n) { return String(n).padStart(2, '0'); }
@@ -123,7 +162,8 @@
       accountHolder: '(주)한빛주택관리',
       dueType: 'eom',
       dueDay: 25,
-      billMemo: '입금 시 세입자 성명(호수)으로 입금해 주세요.'
+      billMemo: '입금 시 세입자 성명(호수)으로 입금해 주세요.',
+      giroNo: ''
     };
   }
 
@@ -155,6 +195,7 @@
       allocations: s.allocations && typeof s.allocations === 'object' ? s.allocations : {},
       meta: s.meta && typeof s.meta === 'object' ? s.meta : {}
     };
+    st.settings.giroNo = String(st.settings.giroNo == null ? '' : st.settings.giroNo).replace(/\D/g, '').slice(0, 7);
     return st;
   }
 
@@ -365,6 +406,22 @@
     return { count: rows.length, billed: billed, paid: paid, unpaid: unpaid, rate: rate, unpaidCnt: unpaidCnt };
   }
 
+  /* ---------- 지로(OCR) 고객조회번호 · 간이 검증번호 ---------- */
+  function giroCustomerNo(tenant) {
+    const bi = state.buildings.findIndex(function (b) { return b.id === tenant.buildingId; });
+    const bcode = pad2((bi < 0 ? 0 : bi) + 1);
+    let rd = String(tenant.room == null ? '' : tenant.room).replace(/\D/g, '');
+    if (!rd) rd = '0';
+    rd = rd.slice(-4).padStart(4, '0');
+    return (bcode + rd).slice(0, 8);
+  }
+  function giroCheckDigit(giro, cnum, amount) {
+    const s = String(giro) + String(cnum) + String(Math.max(0, Math.round(Number(amount) || 0)));
+    let sum = 0;
+    for (let i = 0; i < s.length; i++) sum += (Number(s.charAt(i)) || 0) * ((i % 2) ? 3 : 7);
+    return String((10 - (sum % 10)) % 10);
+  }
+
   /* ============================================================
      5. 스마트 고지서 — payload · 인코딩 · 카드 렌더
      ============================================================ */
@@ -380,6 +437,8 @@
     }
     const tot = bill ? billTotal(bill) : 0;
     const st = bill ? bill.status : 'unpaid';
+    const giro = String(s.giroNo || '').replace(/\D/g, '').slice(0, 7);
+    const cnum = giro ? giroCustomerNo(tenant) : '';
     return {
       v: 1,
       ym: ym,
@@ -396,7 +455,10 @@
       tel: s.contact || '',
       memo: s.billMemo || '',
       st: st,
-      pd: st === 'partial' ? billPaidAmount(bill) : (st === 'paid' ? tot : 0)
+      pd: st === 'partial' ? billPaidAmount(bill) : (st === 'paid' ? tot : 0),
+      gn: giro,
+      cn: cnum,
+      gc: giro ? giroCheckDigit(giro, cnum, tot) : ''
     };
   }
 
@@ -588,10 +650,99 @@
     setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
   }
 
-  function printBillHTML(payload) {
+  /* ---------- QR · 어르신 은행 납부용 인쇄 문서 ---------- */
+  function qrDataUrl(text) {
+    if (!text || !window.qrcode) return '';
+    try {
+      const q = window.qrcode(0, 'L');
+      q.addData(text);
+      q.make();
+      return q.createDataURL(4, 8);
+    } catch (e) {
+      console.warn('QR 생성 실패', e);
+      return '';
+    }
+  }
+
+  function buildPrintDocHtml(d, link) {
+    const total = Math.max(0, Number(d.tot) || 0);
+    const items = Array.isArray(d.it) ? d.it : [];
+    const due = prettyDue(d.due);
+    const giro = String(d.gn || '').replace(/\D/g, '');
+    const cnum = String(d.cn || '');
+    const chk = String(d.gc || '');
+    const qr = qrDataUrl(link || buildBillLink(d));
+    const depositor = (d.r ? d.r + '호 ' : '') + (d.n || '');
+    const row = function (label, value, cls) {
+      return '<div class="pd-brow"><span>' + esc(label) + '</span><b class="' + (cls || '') + '">' + esc(value || '-') + '</b></div>';
+    };
+    const stText = d.st === 'paid' ? ' · <b class="pd-paid">납부완료</b>' : d.st === 'partial' ? ' · 부분납 ' + won(d.pd) + '원' : '';
+
+    const itemRows = (items.length ? items : [['청구 내역', total]]).map(function (x) {
+      return '<tr><td>' + esc(x[0]) + '</td><td>' + won(x[1]) + '원</td></tr>';
+    }).join('');
+
+    let ocrZone = '';
+    if (giro) {
+      ocrZone = '<div class="pd-ocr-wrap">' +
+        '<div class="pd-ocr-main">' +
+          '<div class="pd-ocr-line">' + esc(giro + ' ' + cnum + ' ' + String(total) + ' ' + chk) + '</div>' +
+          '<div class="pd-ocr-caption">지로번호 ' + esc(giro) + ' · 고객조회번호(동호수) ' + esc(cnum) + ' · 금액 ' + esc(String(total)) + ' · 검증번호 ' + esc(chk) + '</div>' +
+          '<div class="pd-ocr-hint">은행 ATM 공과금 수납기에서 위 숫자줄 또는 QR을 스캔하면 바로 납부됩니다.</div>' +
+        '</div>' +
+        (qr ? '<div class="pd-qr-box"><img class="pd-qr" alt="스마트 고지서 QR" src="' + qr + '"><span>스마트 고지서</span></div>' : '') +
+      '</div>';
+    } else {
+      ocrZone = '<div class="pd-ocr-wrap">' +
+        '<div class="pd-ocr-main">' +
+          '<div class="pd-slip-title">스마트 고지서 QR</div>' +
+          '<div class="pd-ocr-hint">휴대폰 카메라로 QR을 찍으면 모바일 고지서와 계좌번호 복사 버튼이 열립니다.</div>' +
+          '<div class="pd-ocr-note">※ ATM 공과금 수납기 스캔은 업체 설정에 금융결제원 지로번호 등록 시 활성화됩니다.</div>' +
+        '</div>' +
+        (qr ? '<div class="pd-qr-box"><img class="pd-qr" alt="스마트 고지서 QR" src="' + qr + '"><span>스마트 고지서</span></div>' : '') +
+      '</div>';
+    }
+
+    return '<div class="print-doc">' +
+      '<div class="pd-head">' +
+        '<div class="pd-co">' + esc(d.co || '관리업체') + '</div>' +
+        '<div class="pd-h1">관리비 납부 고지서</div>' +
+        '<div class="pd-ym">' + esc(ymLabel(d.ym)) + '분 · 납부기한 ' + esc(due) + stText + '</div>' +
+      '</div>' +
+      '<div class="pd-target">' +
+        '<div class="pd-room">' + esc(d.b || '') + ' <b>' + esc(d.r || '') + '호</b></div>' +
+        '<div class="pd-name">' + esc(d.n || '') + ' 님</div>' +
+      '</div>' +
+      '<div class="pd-amount">' +
+        '<div class="pd-amount-label">납부하실 금액</div>' +
+        '<div class="pd-amount-num">' + won(total) + '<small>원</small></div>' +
+      '</div>' +
+      '<div class="pd-bank">' +
+        '<div class="pd-bank-title">🏦 은행 창구 납부용 — 이 종이를 창구에 그대로 보여 주세요</div>' +
+        '<div class="pd-bank-grid">' +
+          row('입금 은행', d.bn) +
+          row('계좌번호', d.ba, 'pd-acc') +
+          row('예금주', d.bh) +
+          row('입금자명', depositor, 'pd-depositor') +
+          row('청구금액', won(total) + ' 원', 'pd-amt') +
+          row('납부기한', due) +
+        '</div>' +
+        '<div class="pd-elder">💡 어르신 안내: 입금하실 때 입금자명은 <b>' + esc(depositor) + '</b>으로 적어 주세요. 모르시면 이 종이를 은행 직원에게 그대로 보여 주세요.</div>' +
+      '</div>' +
+      '<table class="pd-items"><tbody>' + itemRows + '</tbody><tfoot><tr><td>합계</td><td>' + won(total) + '원</td></tr></tfoot></table>' +
+      '<div class="pd-ocr-zone">' +
+        '<div class="pd-ocr-title">은행 수납용 OCR · QR 영역</div>' +
+        ocrZone +
+      '</div>' +
+      (d.memo ? '<div class="pd-memo">' + esc(d.memo) + '</div>' : '') +
+      '<div class="pd-foot">문의처 ' + esc(d.co || '') + (d.tel ? ' · ' + esc(d.tel) : '') + '</div>' +
+    '</div>';
+  }
+
+  function printBillHTML(payload, link) {
     let pa = document.getElementById('printArea');
     if (!pa) { pa = document.createElement('div'); pa.id = 'printArea'; document.body.appendChild(pa); }
-    pa.innerHTML = '<div class="bill-card">' + billCardInner(payload) + '</div>';
+    pa.innerHTML = buildPrintDocHtml(payload, link);
     window.print();
   }
 
@@ -622,7 +773,8 @@
     tenantSearch: '',
     tenantShowMoved: false,
     billYm: currentYm(),
-    billBuilding: 'all'
+    billBuilding: 'all',
+    excelTab: 'tenants'
   };
 
   let libsReady = false;
@@ -1289,6 +1441,7 @@
       '<div class="page-head">' +
         '<div><h2>관리비 정산 · 수납</h2><p class="sub">공용비 1/N 배분, 호실별 항목 수정, 납부 상태 관리, 스마트 고지서 발송까지 한 화면에서 처리합니다.</p></div>' +
         '<div class="head-actions">' +
+          '<button class="btn" type="button" data-action="open-ocr">📷 영수증·고지서 OCR 인식</button>' +
           '<button class="btn primary" type="button" data-action="generate-bills">🧾 청구서 일괄 생성</button>' +
         '</div>' +
       '</div>' +
@@ -1430,7 +1583,7 @@
           '<p class="sub">종이 고지서 대신 세입자 폰에서 바로 열리는 모바일 고지서입니다. 링크 안에 고지서 내용이 압축되어 들어 있어 서버 없이 열립니다.</p>' +
           '<button type="button" class="btn primary block" data-pv="copy">① 카톡·문자용 링크 + 안내 문구 복사</button>' +
           '<button type="button" class="btn block" data-pv="png">② 고지서 이미지(PNG) 저장</button>' +
-          '<button type="button" class="btn block" data-pv="print">③ 인쇄 / PDF 저장</button>' +
+          '<button type="button" class="btn block" data-pv="print">③ 어르신 은행 납부용 인쇄 / PDF 저장</button>' +
           '<a class="btn block ghost" href="' + esc(link) + '" target="_blank" rel="noopener">④ 새 탭에서 스마트 고지서 열기 ↗</a>' +
           '<div class="link-box"><label>스마트 고지서 링크</label><textarea id="pvLinkBox" readonly rows="3">' + esc(link) + '</textarea></div>' +
           '<div class="pv-info">' +
@@ -1446,7 +1599,7 @@
           copyText(msg, '카톡·문자용 링크와 안내 문구가 복사되었습니다.');
         });
         w.querySelector('[data-pv="png"]').addEventListener('click', function () { saveBillPng(payload); });
-        w.querySelector('[data-pv="print"]').addEventListener('click', function () { printBillHTML(payload); });
+        w.querySelector('[data-pv="print"]').addEventListener('click', function () { printBillHTML(payload, link); });
         const ta = w.querySelector('#pvLinkBox');
         if (ta) ta.addEventListener('focus', function () { ta.select(); });
       }
@@ -1469,62 +1622,132 @@
 
   function renderExcelTab() {
     const view = document.getElementById('view');
-    view.innerHTML = '' +
-      '<div class="page-head">' +
-        '<div><h2>엑셀 가져오기 · 내보내기</h2><p class="sub">기존에 쓰던 세입자 리스트(엑셀·CSV)를 그대로 올려 등록하고, 전체 데이터를 백업하세요. 모든 처리는 브라우저 안에서 이뤄지며 파일이 외부로 전송되지 않습니다.</p></div>' +
-      '</div>' +
-      '<div class="excel-grid">' +
-        '<div class="card">' +
-          '<div class="card-head"><div><h3>① 기존 세입자 리스트 가져오기</h3><p class="sub">한국어 헤더를 자동으로 인식해 열을 매칭합니다. 매핑은 다음 단계에서 수정할 수 있어요.</p></div></div>' +
-          '<div id="importDrop" class="dropzone">' +
-            '<div class="dz-icon">📥</div>' +
-            '<b>엑셀 파일을 여기로 끌어다 놓으세요</b>' +
-            '<span>.xlsx · .xls · .csv 파일 지원</span>' +
-            '<label class="btn primary">파일 선택<input type="file" id="importFile" accept=".xlsx,.xls,.csv" hidden></label>' +
-          '</div>' +
-          '<div id="importPanel"></div>' +
-        '</div>' +
-        '<div class="stack">' +
-          '<div class="card">' +
-            '<h3>② 표준 샘플 엑셀 (.xlsx)</h3>' +
-            '<p class="sub">업체가 양식을 확인하거나 테스트할 때 쓰는 표준 서식입니다. 그대로 올리면 자동 매칭됩니다.</p>' +
-            '<button type="button" class="btn" data-action="download-template">📄 샘플 엑셀 다운로드</button>' +
-          '</div>' +
-          '<div class="card">' +
-            '<h3>③ 현재 데이터 엑셀 내보내기</h3>' +
-            '<p class="sub">세입자 목록과 모든 월의 관리비 청구·수납 내역을 시트별 엑셀 파일로 저장합니다.</p>' +
-            '<button type="button" class="btn" data-action="export-xlsx">📊 전체 데이터 엑셀(.xlsx) 내보내기</button>' +
-          '</div>' +
-          '<div class="card">' +
-            '<h3>④ JSON 백업 · 복원</h3>' +
-            '<p class="sub">업체 설정·건물·세입자·청구 기록 전체를 JSON 파일로 백업하고 다른 기기에서 그대로 복원합니다.</p>' +
-            '<div class="btn-row">' +
-              '<button type="button" class="btn" data-action="backup-json">JSON 백업 다운로드</button>' +
-              '<button type="button" class="btn" data-action="restore-json">JSON 복원</button>' +
-              '<input type="file" id="restoreJsonFile" accept=".json,application/json" hidden>' +
-            '</div>' +
-          '</div>' +
-        '</div>' +
+    if (ui.excelTab !== 'bills') ui.excelTab = 'tenants';
+    const isBills = ui.excelTab === 'bills';
+
+    const tabsHtml = '<div class="xtabs" role="tablist" aria-label="엑셀 가져오기 종류">' +
+      '<button type="button" class="xtab' + (!isBills ? ' active' : '') + '" data-action="excel-tab" data-xtab="tenants"><span class="xtab-no">1</span> 세입자 목록 가져오기</button>' +
+      '<button type="button" class="xtab' + (isBills ? ' active' : '') + '" data-action="excel-tab" data-xtab="bills"><span class="xtab-no">2</span> 관리비·수납 내역 가져오기</button>' +
       '</div>';
 
-    const drop = view.querySelector('#importDrop');
-    const fileInput = view.querySelector('#importFile');
-    fileInput.addEventListener('change', function () {
-      if (fileInput.files && fileInput.files[0]) handleImportFile(fileInput.files[0]);
-      fileInput.value = '';
-    });
-    ['dragenter', 'dragover'].forEach(function (ev) {
-      drop.addEventListener(ev, function (e) { e.preventDefault(); e.stopPropagation(); drop.classList.add('dragging'); });
-    });
-    ['dragleave', 'dragend'].forEach(function (ev) {
-      drop.addEventListener(ev, function (e) { e.preventDefault(); e.stopPropagation(); drop.classList.remove('dragging'); });
-    });
-    drop.addEventListener('drop', function (e) {
-      e.preventDefault(); e.stopPropagation(); drop.classList.remove('dragging');
-      const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-      if (f) handleImportFile(f);
-    });
-    renderImportPanel();
+    let gridHtml = '';
+    if (!isBills) {
+      gridHtml = '' +
+        '<div class="excel-grid">' +
+          '<div class="card">' +
+            '<div class="card-head"><div><h3>① 기존 세입자 리스트 가져오기</h3><p class="sub">한국어 헤더를 자동으로 인식해 열을 매칭합니다. 매핑은 다음 단계에서 수정할 수 있어요.</p></div></div>' +
+            '<div id="importDrop" class="dropzone">' +
+              '<div class="dz-icon">📥</div>' +
+              '<b>엑셀 파일을 여기로 끌어다 놓으세요</b>' +
+              '<span>.xlsx · .xls · .csv 파일 지원</span>' +
+              '<label class="btn primary">파일 선택<input type="file" id="importFile" accept=".xlsx,.xls,.csv" hidden></label>' +
+            '</div>' +
+            '<div id="importPanel"></div>' +
+          '</div>' +
+          '<div class="stack">' +
+            '<div class="card">' +
+              '<h3>② 표준 샘플 엑셀 (.xlsx)</h3>' +
+              '<p class="sub">업체가 양식을 확인하거나 테스트할 때 쓰는 표준 서식입니다. 그대로 올리면 자동 매칭됩니다.</p>' +
+              '<button type="button" class="btn" data-action="download-template">📄 샘플 엑셀 다운로드</button>' +
+            '</div>' +
+            '<div class="card">' +
+              '<h3>③ 현재 데이터 엑셀 내보내기</h3>' +
+              '<p class="sub">세입자 목록과 모든 월의 관리비 청구·수납 내역을 시트별 엑셀 파일로 저장합니다.</p>' +
+              '<button type="button" class="btn" data-action="export-xlsx">📊 전체 데이터 엑셀(.xlsx) 내보내기</button>' +
+            '</div>' +
+            '<div class="card">' +
+              '<h3>④ JSON 백업 · 복원</h3>' +
+              '<p class="sub">업체 설정·건물·세입자·청구 기록 전체를 JSON 파일로 백업하고 다른 기기에서 그대로 복원합니다.</p>' +
+              '<div class="btn-row">' +
+                '<button type="button" class="btn" data-action="backup-json">JSON 백업 다운로드</button>' +
+                '<button type="button" class="btn" data-action="restore-json">JSON 복원</button>' +
+                '<input type="file" id="restoreJsonFile" accept=".json,application/json" hidden>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+    } else {
+      gridHtml = '' +
+        '<div class="excel-grid">' +
+          '<div class="card">' +
+            '<div class="card-head"><div><h3>② 관리비·수납 내역 가져오기</h3><p class="sub">기존에 쓰던 월별 관리비 부과·수납 내역 엑셀을 올려 과거 청구 기록을 한 번에 이관합니다. <b>청구월 · 건물명 · 호수</b>는 필수, 금액 항목·납부상태 등은 자동으로 매칭됩니다.</p></div></div>' +
+            '<div id="billImportDrop" class="dropzone">' +
+              '<div class="dz-icon">📥</div>' +
+              '<b>관리비·수납 내역 엑셀 파일을 여기로 끌어다 놓으세요</b>' +
+              '<span>.xlsx · .xls · .csv 파일 지원 · 예: 청구월, 건물명, 호수, 기본관리비, 수도, 전기, 인터넷, 주차, 청소, 기타, 합계(총청구액), 납부상태, 납부액</span>' +
+              '<label class="btn primary">파일 선택<input type="file" id="billImportFile" accept=".xlsx,.xls,.csv" hidden></label>' +
+            '</div>' +
+            '<div id="billImportPanel"></div>' +
+          '</div>' +
+          '<div class="stack">' +
+            '<div class="card">' +
+              '<h3>관리비 내역 샘플 엑셀 (.xlsx)</h3>' +
+              '<p class="sub">샘플 데이터의 건물·세대와 같은 관리비 내역 2개월치(2026-10 · 2026-11)가 들어 있는 표준 서식입니다. 그대로 올리면 자동 매칭되어 이관됩니다.</p>' +
+              '<button type="button" class="btn" data-action="download-bill-template">📄 관리비 내역 샘플 엑셀 다운로드</button>' +
+            '</div>' +
+            '<div class="card">' +
+              '<h3>현재 데이터 엑셀 내보내기</h3>' +
+              '<p class="sub">세입자 목록과 모든 월의 관리비 청구·수납 내역을 시트별 엑셀 파일로 저장합니다. 2번째 시트(<b>관리비 청구내역</b>)는 이 화면으로 그대로 다시 올려도 이관됩니다.</p>' +
+              '<button type="button" class="btn" data-action="export-xlsx">📊 전체 데이터 엑셀(.xlsx) 내보내기</button>' +
+            '</div>' +
+            '<div class="card">' +
+              '<h3>JSON 백업 · 복원</h3>' +
+              '<p class="sub">업체 설정·건물·세입자·청구 기록 전체를 JSON 파일로 백업하고 다른 기기에서 그대로 복원합니다.</p>' +
+              '<div class="btn-row">' +
+                '<button type="button" class="btn" data-action="backup-json">JSON 백업 다운로드</button>' +
+                '<button type="button" class="btn" data-action="restore-json">JSON 복원</button>' +
+                '<input type="file" id="restoreJsonFile" accept=".json,application/json" hidden>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+    }
+
+    view.innerHTML = '' +
+      '<div class="page-head">' +
+        '<div><h2>엑셀 가져오기 · 내보내기</h2><p class="sub">기존에 쓰던 세입자 리스트와 관리비·수납 내역(엑셀·CSV)을 그대로 올려 이관하고, 전체 데이터를 백업하세요. 모든 처리는 브라우저 안에서 이뤄지며 파일이 외부로 전송되지 않습니다.</p></div>' +
+      '</div>' +
+      tabsHtml + gridHtml;
+
+    if (!isBills) {
+      const drop = view.querySelector('#importDrop');
+      const fileInput = view.querySelector('#importFile');
+      fileInput.addEventListener('change', function () {
+        if (fileInput.files && fileInput.files[0]) handleImportFile(fileInput.files[0]);
+        fileInput.value = '';
+      });
+      ['dragenter', 'dragover'].forEach(function (ev) {
+        drop.addEventListener(ev, function (e) { e.preventDefault(); e.stopPropagation(); drop.classList.add('dragging'); });
+      });
+      ['dragleave', 'dragend'].forEach(function (ev) {
+        drop.addEventListener(ev, function (e) { e.preventDefault(); e.stopPropagation(); drop.classList.remove('dragging'); });
+      });
+      drop.addEventListener('drop', function (e) {
+        e.preventDefault(); e.stopPropagation(); drop.classList.remove('dragging');
+        const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        if (f) handleImportFile(f);
+      });
+      renderImportPanel();
+    } else {
+      const billDrop = view.querySelector('#billImportDrop');
+      const billFile = view.querySelector('#billImportFile');
+      billFile.addEventListener('change', function () {
+        if (billFile.files && billFile.files[0]) handleBillImportFile(billFile.files[0]);
+        billFile.value = '';
+      });
+      ['dragenter', 'dragover'].forEach(function (ev) {
+        billDrop.addEventListener(ev, function (e) { e.preventDefault(); e.stopPropagation(); billDrop.classList.add('dragging'); });
+      });
+      ['dragleave', 'dragend'].forEach(function (ev) {
+        billDrop.addEventListener(ev, function (e) { e.preventDefault(); e.stopPropagation(); billDrop.classList.remove('dragging'); });
+      });
+      billDrop.addEventListener('drop', function (e) {
+        e.preventDefault(); e.stopPropagation(); billDrop.classList.remove('dragging');
+        const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        if (f) handleBillImportFile(f);
+      });
+      renderBillImportPanel();
+    }
   }
 
   async function handleImportFile(file) {
@@ -1898,6 +2121,483 @@
     showToast('표준 샘플 엑셀을 다운로드했습니다.', 'success');
   }
 
+  /* ---------- 관리비·수납 내역 엑셀 이관 ---------- */
+  let billImportState = null;
+
+  // 샘플 관리비 내역 (전부 가상 데이터) — [청구월, 건물명, 호수, 세입자명, 기본관리비, 수도, 전기, 인터넷, 주차, 청소, 기타, 납부상태, 부분납금액]
+  const SAMPLE_BILL_IMPORT_ROWS = [
+    ['2026-10', '해오름빌', '101', '김하늘', 60000, 14000, 24000, 15000, 10000, 10000, 0, '완납', 0],
+    ['2026-10', '해오름빌', '102', '이서준', 60000, 16000, 28000, 15000, 0, 10000, 0, '부분납', 80000],
+    ['2026-10', '해오름빌', '201', '박지민', 65000, 18000, 21000, 15000, 0, 10000, 0, '완납', 0],
+    ['2026-10', '해오름빌', '202', '최유나', 65000, 15000, 32000, 15000, 0, 10000, 0, '완납', 0],
+    ['2026-10', '해오름빌', '301', '정도윤', 70000, 17000, 26000, 15000, 0, 10000, 0, '미납', 0],
+    ['2026-10', '해오름빌', '302', '강소율', 70000, 13000, 23000, 15000, 0, 10000, 0, '완납', 0],
+    ['2026-10', '해오름빌', '401', '조은우', 75000, 16000, 30000, 15000, 0, 10000, 0, '완납', 0],
+    ['2026-10', '해오름빌', '402', '윤채원', 75000, 15000, 27000, 15000, 0, 10000, 0, '완납', 0],
+    ['2026-10', '다온빌리지', '101', '임하준', 55000, 12000, 19000, 15000, 10000, 5000, 0, '완납', 0],
+    ['2026-10', '다온빌리지', '102', '한지아', 55000, 14000, 22000, 15000, 0, 5000, 0, '완납', 0],
+    ['2026-10', '다온빌리지', '201', '오세아', 58000, 13000, 20000, 15000, 0, 5000, 0, '부분납', 60000],
+    ['2026-10', '다온빌리지', '202', '서도현', 58000, 15000, 25000, 15000, 0, 5000, 0, '완납', 0],
+    ['2026-10', '다온빌리지', '301', '신예린', 60000, 12000, 18000, 15000, 0, 5000, 0, '완납', 0],
+    ['2026-10', '다온빌리지', '302', '권태오', 60000, 14000, 21000, 15000, 0, 5000, 0, '미납', 0],
+    ['2026-11', '해오름빌', '101', '김하늘', 60000, 14000, 24000, 15000, 10000, 10000, 0, '완납', 0],
+    ['2026-11', '해오름빌', '102', '이서준', 60000, 16000, 28000, 15000, 0, 10000, 0, '완납', 0],
+    ['2026-11', '해오름빌', '201', '박지민', 65000, 18000, 21000, 15000, 0, 10000, 0, '완납', 0],
+    ['2026-11', '해오름빌', '202', '최유나', 65000, 15000, 32000, 15000, 0, 10000, 0, '부분납', 70000],
+    ['2026-11', '해오름빌', '301', '정도윤', 70000, 17000, 26000, 15000, 0, 10000, 0, '완납', 0],
+    ['2026-11', '해오름빌', '302', '강소율', 70000, 13000, 23000, 15000, 0, 10000, 0, '미납', 0],
+    ['2026-11', '해오름빌', '401', '조은우', 75000, 16000, 30000, 15000, 0, 10000, 0, '완납', 0],
+    ['2026-11', '해오름빌', '402', '윤채원', 75000, 15000, 27000, 15000, 0, 10000, 3000, '완납', 0],
+    ['2026-11', '다온빌리지', '101', '임하준', 55000, 12000, 19000, 15000, 10000, 5000, 0, '완납', 0],
+    ['2026-11', '다온빌리지', '102', '한지아', 55000, 14000, 22000, 15000, 0, 5000, 0, '부분납', 50000],
+    ['2026-11', '다온빌리지', '201', '오세아', 58000, 13000, 20000, 15000, 0, 5000, 0, '완납', 0],
+    ['2026-11', '다온빌리지', '202', '서도현', 58000, 15000, 25000, 15000, 0, 5000, 0, '완납', 0],
+    ['2026-11', '다온빌리지', '301', '신예린', 60000, 12000, 18000, 15000, 0, 5000, 0, '미납', 0],
+    ['2026-11', '다온빌리지', '302', '권태오', 60000, 14000, 21000, 15000, 0, 5000, 0, '완납', 0]
+  ];
+
+  function autoMapBillHeaders(headers) {
+    const map = headers.map(function () { return ''; });
+    const used = {};
+    const norm = headers.map(normHdr);
+    // 1차: 헤더와 정확히 일치하는 동의어
+    BILL_FIELD_LIST.forEach(function (f) {
+      const syns = (BILL_FIELD_SYNONYMS[f.key] || []).map(normHdr);
+      for (let i = 0; i < norm.length; i++) {
+        if (map[i] || !norm[i]) continue;
+        if (syns.indexOf(norm[i]) >= 0) { map[i] = f.key; used[f.key] = true; break; }
+      }
+    });
+    // 2차: 포함 관계 — 긴 동의어가 먼저 (예: '관리비합계'→총청구액, '기본관리비'→기본관리비)
+    const pairs = [];
+    BILL_FIELD_LIST.forEach(function (f) {
+      (BILL_FIELD_SYNONYMS[f.key] || []).forEach(function (s) {
+        const ns = normHdr(s);
+        if (ns.length >= 2) pairs.push({ syn: ns, key: f.key });
+      });
+    });
+    pairs.sort(function (a, b) { return b.syn.length - a.syn.length; });
+    for (let i = 0; i < norm.length; i++) {
+      if (map[i] || !norm[i]) continue;
+      for (let j = 0; j < pairs.length; j++) {
+        if (used[pairs[j].key]) continue;
+        if (norm[i].indexOf(pairs[j].syn) >= 0) { map[i] = pairs[j].key; used[pairs[j].key] = true; break; }
+      }
+    }
+    return map;
+  }
+
+  function isBlankCell(v) { return v == null || String(v).trim() === ''; }
+
+  function normalizeYm(v) {
+    if (v == null || v === '') return '';
+    if (v instanceof Date && !isNaN(v.getTime())) return v.getFullYear() + '-' + pad2(v.getMonth() + 1);
+    if (typeof v === 'number' && isFinite(v)) {
+      if (v > 20000 && v < 80000 && window.XLSX && window.XLSX.SSF) {
+        const o = window.XLSX.SSF.parse_date_code(v);
+        if (o && o.y && o.m >= 1 && o.m <= 12) return o.y + '-' + pad2(o.m);
+      }
+      if (Math.floor(v) === v && v >= 190001 && v <= 299912) {
+        const s6 = String(v);
+        const mo = +s6.slice(4, 6);
+        if (mo >= 1 && mo <= 12) return s6.slice(0, 4) + '-' + pad2(mo);
+      }
+    }
+    let s = String(v).trim().replace(/[.\s]+$/, '');
+    if (!s) return '';
+    let m = /^(\d{4})\s*(?:년|[-.\/])\s*(\d{1,2})\s*(?:월)?(?:\s*[-.\/]?\s*\d{1,2}\s*일)?\s*(?:분|차)?$/.exec(s);
+    if (!m) m = /^(\d{4})(\d{2})(?:\d{2})?$/.exec(s);
+    if (!m) return '';
+    const y = +m[1], mo = +m[2];
+    if (y < 2000 || y > 2099 || mo < 1 || mo > 12) return '';
+    return y + '-' + pad2(mo);
+  }
+
+  function normalizeBillStatus(v) {
+    const s = strVal(v).toLowerCase().replace(/\s+/g, '');
+    if (!s) return '';
+    if (/부분|일부|partial/.test(s)) return 'partial';
+    if (/미납|미완|미수납|미수|미입금|체납|연체|대기|예정|안함|안납|없음|unpaid|^x$|^n$|^no$/.test(s)) return 'unpaid';
+    if (/완납|완불|완료|수납|입금|납부|paid|^o$|^y$|^yes$/.test(s)) return 'paid';
+    return '';
+  }
+
+  function tenantMatchKey(buildingNameStr, room) {
+    return String(buildingNameStr || '').replace(/\s+/g, '').toLowerCase() + '|' + normalizeRoom(room).toLowerCase();
+  }
+
+  function buildBillImportRows() {
+    if (!billImportState) return [];
+    const aoa = billImportState.aoa || [];
+    const mapping = billImportState.mapping || [];
+    const idxOf = {};
+    mapping.forEach(function (f, i) { if (f && idxOf[f] == null) idxOf[f] = i; });
+
+    const byKey = {};
+    const byRoom = {};
+    state.tenants.forEach(function (t) {
+      const k = tenantMatchKey(buildingName(t.buildingId), t.room);
+      if (!byKey[k]) byKey[k] = t;
+      const rk = normalizeRoom(t.room).toLowerCase();
+      if (!byRoom[rk]) byRoom[rk] = [];
+      byRoom[rk].push(t);
+    });
+
+    const seen = {};
+    const rows = [];
+    for (let r = 1; r < aoa.length; r++) {
+      const raw = aoa[r];
+      if (!raw || raw.every(function (c) { return c === '' || c == null; })) continue;
+      const get = function (f) { return idxOf[f] != null ? raw[idxOf[f]] : ''; };
+      const has = function (f) { return idxOf[f] != null; };
+
+      const ym = normalizeYm(get('ym'));
+      const building = strVal(get('building'));
+      const room = normalizeRoom(get('room'));
+      const name = strVal(get('name'));
+
+      const rec = {
+        rowNo: r + 1,
+        ym: ym, building: building, room: room, name: name,
+        tenantId: '', tenantName: '', tenantLabel: '', matchNote: '', existed: false,
+        items: {}, total: 0, rawTotal: 0, totalFallback: false,
+        status: 'unpaid', paid: 0, rawStatus: strVal(get('status')),
+        errors: [], warns: [], dupFile: false
+      };
+
+      // 1) 항목별 금액 — 셀이 비어 있는지 여부를 기억
+      let anyItemCell = false;
+      let itemSum = 0;
+      BILL_ITEM_KEYS.forEach(function (k) {
+        const blank = idxOf[k] == null || isBlankCell(get(k));
+        if (!blank) anyItemCell = true;
+        const amt = blank ? 0 : toInt(get(k));
+        rec.items[k] = amt;
+        itemSum += amt;
+      });
+      const rawTotal = has('total') && !isBlankCell(get('total')) ? toInt(get('total')) : 0;
+      rec.rawTotal = rawTotal;
+
+      // 2) 필수값 · 세입자 매칭 (건물명 + 호수)
+      if (!ym) rec.errors.push('청구월 누락/형식 오류');
+      if (!room) rec.errors.push('호수 누락');
+      let tenant = null;
+      if (building && room) {
+        tenant = byKey[tenantMatchKey(building, room)] || null;
+        if (!tenant) rec.errors.push('세입자 미매칭 (' + building + ' ' + room + '호)');
+      } else if (!building && room) {
+        const cand = byRoom[normalizeRoom(room).toLowerCase()] || [];
+        if (cand.length === 1) { tenant = cand[0]; rec.matchNote = '건물명 없이 호수로 매칭'; }
+        else if (cand.length > 1) rec.errors.push('건물명 필요 (같은 호수 ' + cand.length + '세대)');
+        else rec.errors.push('호수로 세입자 미매칭 (' + room + '호)');
+      } else if (!building) rec.errors.push('건물명 누락');
+      if (tenant) {
+        rec.tenantId = tenant.id;
+        rec.tenantName = tenant.name;
+        rec.tenantLabel = buildingName(tenant.buildingId) + ' ' + tenant.room + '호';
+        if (name && tenant.name && name !== tenant.name) rec.warns.push('세입자명 다름: 파일 "' + name + '" / 등록 "' + tenant.name + '"');
+        rec.existed = !!(ym && state.bills[billKey(ym, tenant.id)]);
+      }
+
+      // 3) 금액 — 개별 항목이 하나도 없고 총청구액만 있으면 → 기본관리비에 반영
+      if (!anyItemCell && rawTotal > 0) {
+        rec.items.base = rawTotal;
+        itemSum = rawTotal;
+        rec.totalFallback = true;
+      }
+      rec.total = itemSum;
+      if (itemSum <= 0) rec.errors.push('금액 없음(항목·총청구액 모두 0)');
+      else if (!rec.totalFallback && has('total') && rawTotal > 0 && rawTotal !== itemSum) {
+        rec.warns.push('총청구액 ' + won(rawTotal) + '원 ≠ 항목 합계 ' + won(itemSum) + '원(항목 합계 기준 반영)');
+      }
+
+      // 4) 납부 상태 · 수납액
+      const st = normalizeBillStatus(get('status'));
+      if (rec.rawStatus && !st) rec.warns.push('납부상태 "' + rec.rawStatus + '" 인식 불가 → 아래 규칙으로 처리');
+      const paidGiven = has('paid') && !isBlankCell(get('paid')) ? toInt(get('paid')) : null;
+      if (st === 'paid') {
+        rec.status = 'paid'; rec.paid = 0;
+      } else if (st === 'partial') {
+        if (paidGiven == null || paidGiven <= 0) {
+          rec.errors.push('부분납 금액 누락');
+        } else if (paidGiven >= itemSum) {
+          rec.status = 'paid'; rec.paid = 0;
+          rec.warns.push('수납액이 합계 이상 → 완납 처리');
+        } else { rec.status = 'partial'; rec.paid = paidGiven; }
+      } else {
+        if (paidGiven != null && paidGiven > 0) {
+          if (paidGiven >= itemSum) { rec.status = 'paid'; rec.paid = 0; }
+          else { rec.status = 'partial'; rec.paid = paidGiven; }
+          if (st === 'unpaid') rec.warns.push('미납인데 수납액 있음 → ' + (rec.status === 'paid' ? '완납' : '부분납') + ' 처리');
+          else rec.warns.push('납부상태 없음 → 수납액 기준 ' + (rec.status === 'paid' ? '완납' : '부분납') + ' 처리');
+        } else { rec.status = 'unpaid'; rec.paid = 0; }
+      }
+
+      // 5) 파일 내 같은 월·세대 중복
+      if (rec.tenantId && ym) {
+        const k2 = ym + '|' + rec.tenantId;
+        if (seen[k2]) rec.dupFile = true;
+        seen[k2] = true;
+      }
+      rows.push(rec);
+    }
+    return rows;
+  }
+
+  async function handleBillImportFile(file) {
+    if (!window.XLSX) { showToast('엑셀 모듈을 아직 불러오는 중입니다. 잠시 후 다시 시도해 주세요.', 'error'); return; }
+    if (!/\.(xlsx|xls|csv)$/i.test(file.name || '')) { showToast('엑셀(.xlsx, .xls) 또는 .csv 파일만 올릴 수 있습니다.', 'error'); return; }
+    try {
+      const buf = await file.arrayBuffer();
+      const wb = window.XLSX.read(buf, { type: 'array', cellDates: true });
+      if (!wb.SheetNames || !wb.SheetNames.length) throw new Error('시트가 없습니다.');
+      let sheet = wb.SheetNames[0];
+      wb.SheetNames.forEach(function (n) { if (n === '관리비 청구내역') sheet = n; });
+      billImportState = {
+        fileName: file.name || '업로드 파일',
+        workbook: wb, sheetNames: wb.SheetNames, sheetName: sheet,
+        mode: 'merge', aoa: [], headers: [], mapping: []
+      };
+      loadBillImportSheet();
+      showToast('파일을 읽었습니다. 열 매핑과 미리보기를 확인하세요.');
+    } catch (err) {
+      console.error(err);
+      showToast('파일을 읽지 못했습니다: ' + (err && err.message ? err.message : err), 'error');
+    }
+  }
+
+  function loadBillImportSheet() {
+    if (!billImportState) return;
+    const ws = billImportState.workbook.Sheets[billImportState.sheetName];
+    const aoa = window.XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '', blankrows: false });
+    let maxCols = 0;
+    aoa.forEach(function (r) { if (r && r.length > maxCols) maxCols = r.length; });
+    const headerRow = aoa[0] || [];
+    const headers = [];
+    for (let i = 0; i < maxCols; i++) {
+      const h = headerRow[i];
+      const txt = (h instanceof Date ? fmtDate(h) : String(h == null ? '' : h).trim());
+      headers.push(txt || ('(열 ' + colLetter(i) + ')'));
+    }
+    billImportState.aoa = aoa;
+    billImportState.headers = headers;
+    billImportState.mapping = autoMapBillHeaders(headers);
+    renderBillImportPanel();
+  }
+
+  function renderBillImportPanel() {
+    const panel = document.getElementById('billImportPanel');
+    if (!panel) return;
+    if (!billImportState) {
+      panel.innerHTML = '<div class="import-empty">아직 불러온 파일이 없습니다. 파일을 올리면 <b>시트 선택 → 열(컬럼) 매핑 → 미리보기·검증(월별 건수 · 세입자 매칭) → 일괄 반영</b> 순서로 진행됩니다. 표준 양식은 오른쪽 <b>관리비 내역 샘플 엑셀</b>에서 받을 수 있어요.</div>';
+      return;
+    }
+    const aoa = billImportState.aoa || [];
+    const headers = billImportState.headers || [];
+    const mapping = billImportState.mapping || [];
+    const parsed = buildBillImportRows();
+    const errRows = parsed.filter(function (r) { return r.errors.length; });
+    const dupFileRows = parsed.filter(function (r) { return !r.errors.length && r.dupFile; });
+    const importable = parsed.filter(function (r) { return !r.errors.length && !r.dupFile && r.tenantId; });
+    const matched = parsed.filter(function (r) { return r.tenantId; }).length;
+    const unmatched = errRows.filter(function (r) { return !r.tenantId && /미매칭|건물명 필요/.test(r.errors.join(' ')); }).length;
+
+    const mappedFields = {};
+    mapping.forEach(function (f, i) { if (f && mappedFields[f] == null) mappedFields[f] = i; });
+    const missingReq = ['ym', 'building', 'room'].filter(function (f) { return mappedFields[f] == null; });
+
+    const byMonth = {};
+    importable.forEach(function (r) { byMonth[r.ym] = (byMonth[r.ym] || 0) + 1; });
+    const months = Object.keys(byMonth).sort();
+    const mode = billImportState.mode === 'replace' ? 'replace' : 'merge';
+    const updCount = importable.filter(function (r) { return r.existed; }).length;
+    let existingInMonths = 0;
+    Object.keys(state.bills).forEach(function (k) { if (months.indexOf(k.split('|')[0]) >= 0) existingInMonths += 1; });
+
+    const sheetOptions = billImportState.sheetNames.map(function (s) {
+      return '<option value="' + esc(s) + '"' + (s === billImportState.sheetName ? ' selected' : '') + '>' + esc(s) + '</option>';
+    }).join('');
+
+    const mapRows = headers.map(function (h, i) {
+      const sample = aoa[1] ? aoa[1][i] : '';
+      const opts = ['<option value="">— 무시(사용 안 함) —</option>'].concat(BILL_FIELD_LIST.map(function (f) {
+        return '<option value="' + f.key + '"' + (mapping[i] === f.key ? ' selected' : '') + '>' + f.label + (BILL_REQ_FIELDS[f.key] ? ' (필수)' : '') + '</option>';
+      })).join('');
+      return '<div class="map-row">' +
+        '<div class="map-src"><span class="col-badge">' + colLetter(i) + '</span><div><b>' + esc(h) + '</b><small>예: ' + esc(cellPreview(sample)) + '</small></div></div>' +
+        '<span class="map-arrow">→</span>' +
+        '<select class="input map-select bill-map-select" data-bmap-col="' + i + '">' + opts + '</select>' +
+      '</div>';
+    }).join('');
+
+    const previewRows = parsed.slice(0, 60).map(function (r, i) {
+      let tag, trClass = '';
+      if (r.errors.length) { tag = '<span class="err-tag">' + esc(r.errors.join(', ')) + '</span>'; trClass = 'err-row'; }
+      else if (r.dupFile) { tag = '<span class="dup-tag">파일 내 중복(같은 월·호수) · 건너뜀</span>'; trClass = 'dup-row'; }
+      else {
+        tag = '<span class="ok-tag">' + (r.existed ? (mode === 'replace' ? '매칭 · 기존 내역 삭제 후 반영' : '매칭 · 기존 내역 갱신') : '매칭 · 신규') + '</span>';
+        if (r.matchNote) tag += '<span class="row-note">' + esc(r.matchNote) + '</span>';
+        if (r.totalFallback) tag += '<span class="row-note">총청구액 → 기본관리비</span>';
+        if (r.warns.length) tag += '<span class="warn-tag">' + esc(r.warns.join(' / ')) + '</span>';
+      }
+      return '<tr class="' + trClass + '">' +
+        '<td>' + (i + 1) + '</td>' +
+        '<td>' + esc(r.ym || '-') + '</td>' +
+        '<td>' + esc(r.building || '-') + '</td>' +
+        '<td>' + esc(r.room || '-') + '</td>' +
+        '<td>' + esc(r.tenantName || r.name || '-') + '</td>' +
+        BILL_ITEM_KEYS.map(function (k) { return '<td class="num">' + (r.items[k] ? won(r.items[k]) : '-') + '</td>'; }).join('') +
+        '<td class="num"><b>' + (r.total ? won(r.total) : '-') + '</b></td>' +
+        '<td>' + esc(STATUS_LABEL[r.status] || r.status) + (r.status === 'partial' ? ' (' + won(r.paid) + ')' : '') + '</td>' +
+        '<td class="verify-cell">' + tag + '</td>' +
+      '</tr>';
+    }).join('');
+
+    const monthChips = months.length
+      ? months.map(function (m) { return '<span class="month-chip"><b>' + esc(m) + '</b> ' + byMonth[m] + '건</span>'; }).join('')
+      : '<span class="small muted">반영 가능한 월이 없습니다.</span>';
+
+    const modeNote = mode === 'merge'
+      ? (updCount ? '같은 청구월·호수에 이미 내역이 있는 ' + updCount + '건은 가져온 값으로 갱신됩니다.' : '아직 없는 내역으로 새로 추가됩니다.') +
+        (state.bills && months.length && existingInMonths ? ' (기존 ' + existingInMonths + '건 중 겹치는 ' + updCount + '건 갱신)' : '')
+      : (months.length ? months.join(', ') + ' 의 기존 청구 내역 ' + existingInMonths + '건을 지우고 파일 내용으로 교체합니다.' : '덮어쓸 월이 없습니다.');
+
+    panel.innerHTML = '' +
+      '<div class="file-chip">' +
+        '<span class="file-ico">📄</span>' +
+        '<div class="file-meta"><b>' + esc(billImportState.fileName) + '</b><span>데이터 ' + Math.max(0, aoa.length - 1) + '행 · ' + headers.length + '개 열</span></div>' +
+        '<button type="button" class="btn sm ghost" data-action="clear-bill-import">다른 파일</button>' +
+      '</div>' +
+      '<div class="import-step">' +
+        '<div class="step-head"><span class="step-no">1</span><h4>시트 선택</h4>' +
+          '<span class="small muted">전체 데이터 내보내기 파일이면 <b>관리비 청구내역</b> 시트를 선택하세요.</span></div>' +
+        '<select id="billImportSheet" class="input">' + sheetOptions + '</select>' +
+      '</div>' +
+      '<div class="import-step">' +
+        '<div class="step-head"><span class="step-no">2</span><h4>열(컬럼) 매핑</h4><span class="small muted">첫 행을 헤더로 인식했습니다. 드롭다운으로 수정하세요.</span></div>' +
+        '<div class="map-list">' + mapRows + '</div>' +
+        '<p class="small muted" style="margin-top:8px">💡 개별 항목(기본관리비·수도·…)이 비어 있고 <b>총청구액(합계)</b>만 있으면 그 총액을 <b>기본관리비</b>로 반영합니다. 청구월은 <code>2026-11</code>·<code>2026.11</code>·<code>202611</code> 모두 인식합니다.</p>' +
+        (missingReq.length ? '<div class="warn-box">필수 항목이 매핑되지 않았습니다: ' + missingReq.map(function (f) { return BILL_FIELD_LABEL[f]; }).join(', ') + '</div>' : '') +
+      '</div>' +
+      '<div class="import-step">' +
+        '<div class="step-head"><span class="step-no">3</span><h4>미리보기 · 검증</h4>' +
+          '<span class="small muted">반영 가능 <b>' + importable.length + '건</b>' +
+          (unmatched ? ' · 미매칭 ' + unmatched + '건' : '') +
+          (errRows.length ? ' · 오류 ' + errRows.length + '건' : '') +
+          (dupFileRows.length ? ' · 파일 내 중복 ' + dupFileRows.length + '건' : '') + '</span></div>' +
+        '<div class="month-chips"><span class="month-chip-label">월별 건수</span>' + monthChips + '<span class="month-chip alt">세입자 매칭 ' + matched + '건</span></div>' +
+        '<div class="table-wrap preview-wrap"><table class="data-table preview-table bill-preview-table">' +
+          '<thead><tr><th>#</th><th>청구월</th><th>건물명</th><th>호수</th><th>세입자</th>' +
+          BILL_ITEM_KEYS.map(function (k) { return '<th class="num">' + esc(BILL_FIELD_LABEL[k]) + '</th>'; }).join('') +
+          '<th class="num">합계</th><th>납부상태</th><th>검증 · 매칭</th></tr></thead>' +
+          '<tbody>' + (previewRows || '<tr><td colspan="15" class="muted" style="text-align:center;padding:18px">표시할 행이 없습니다.</td></tr>') + '</tbody>' +
+        '</table></div>' +
+        (parsed.length > 60 ? '<p class="small muted" style="margin-top:6px">상위 60건만 표시합니다. (전체 ' + parsed.length + '건)</p>' : '') +
+      '</div>' +
+      '<div class="import-step">' +
+        '<div class="step-head"><span class="step-no">4</span><h4>반영 방식</h4></div>' +
+        '<div class="mode-row">' +
+          '<label class="mode-card ' + (mode === 'merge' ? 'active' : '') + '">' +
+            '<b><input type="radio" name="billImportMode" value="merge"' + (mode === 'merge' ? ' checked' : '') + '> 기존 내역에 추가 · 병합</b>' +
+            '<span>다른 달의 기존 청구 내역은 그대로 두고 가져온 내역을 더합니다. 같은 청구월·호수에 내역이 이미 있으면 가져온 값으로 바꿉니다.</span>' +
+          '</label>' +
+          '<label class="mode-card ' + (mode === 'replace' ? 'active' : '') + '">' +
+            '<b><input type="radio" name="billImportMode" value="replace"' + (mode === 'replace' ? ' checked' : '') + '> 해당 월 덮어쓰기</b>' +
+            '<span>파일에 있는 청구월(' + esc(months.length ? months.join(', ') : '2026-11') + ')의 기존 청구 내역을 모두 지우고 파일 내용으로 교체합니다.</span>' +
+          '</label>' +
+        '</div>' +
+        '<div class="import-actions">' +
+          '<span class="small muted">' + esc(modeNote) + '</span>' +
+          '<button type="button" class="btn primary lg" data-action="do-bill-import"' + (importable.length === 0 ? ' disabled' : '') + '>✅ ' + importable.length + '건 관리비 내역 반영하기</button>' +
+        '</div>' +
+      '</div>';
+  }
+
+  function performBillImport() {
+    if (!billImportState) return;
+    const mode = billImportState.mode === 'replace' ? 'replace' : 'merge';
+    const parsed = buildBillImportRows();
+    const list = parsed.filter(function (r) { return !r.errors.length && !r.dupFile && r.tenantId; });
+    if (!list.length) { showToast('반영할 수 있는 행이 없습니다. 매핑과 파일 내용을 확인해 주세요.', 'error'); return; }
+    const months = [];
+    list.forEach(function (r) { if (months.indexOf(r.ym) < 0) months.push(r.ym); });
+    months.sort();
+    const skippedErr = parsed.filter(function (r) { return r.errors.length; }).length;
+    const skippedDup = parsed.filter(function (r) { return !r.errors.length && r.dupFile; }).length;
+    let existingInMonths = 0;
+    Object.keys(state.bills).forEach(function (k) { if (months.indexOf(k.split('|')[0]) >= 0) existingInMonths += 1; });
+
+    const doIt = function () {
+      let removed = 0, added = 0, updated = 0;
+      if (mode === 'replace') {
+        Object.keys(state.bills).forEach(function (k) { if (months.indexOf(k.split('|')[0]) >= 0) { delete state.bills[k]; removed += 1; } });
+        Object.keys(state.allocations).forEach(function (k) { if (months.indexOf(k.split('|')[0]) >= 0) delete state.allocations[k]; });
+      }
+      list.forEach(function (r) {
+        const k = billKey(r.ym, r.tenantId);
+        const existed = !!state.bills[k];
+        const items = {};
+        ITEMS.forEach(function (it) { items[it.key] = Math.max(0, Math.round(Number(r.items[it.key]) || 0)); });
+        state.bills[k] = { items: items, status: r.status, paid: r.status === 'partial' ? Math.min(r.total, Math.max(0, r.paid)) : 0 };
+        if (existed) updated += 1; else added += 1;
+      });
+      let billed = 0, paidSum = 0;
+      list.forEach(function (r) { billed += r.total; paidSum += (r.status === 'paid' ? r.total : r.status === 'partial' ? r.paid : 0); });
+      const rate = billed > 0 ? Math.round((paidSum / billed) * 1000) / 10 : 0;
+      ui.billYm = months[months.length - 1];
+      ui.billBuilding = 'all';
+      save();
+      billImportState = null;
+      ui.tab = 'billing';
+      render();
+      showToast(months.join(' · ') + ' 관리비 내역 ' + (added + updated) + '건 반영 완료 (신규 ' + added + (updated ? ' · 갱신 ' + updated : '') + (removed ? ' · 삭제 ' + removed : '') + (skippedDup ? ' · 중복 ' + skippedDup + '건 건너뜀' : '') + (skippedErr ? ' · 오류 ' + skippedErr + '건 제외' : '') + ') · 수납률 ' + rate + '%', 'success');
+    };
+
+    if (mode === 'replace' && existingInMonths > 0) {
+      confirmModal({
+        title: '해당 월 덮어쓰기',
+        message: '<b>' + months.join(', ') + '</b>의 기존 청구 내역 <b>' + existingInMonths + '건</b>을 모두 삭제하고, 가져온 <b>' + list.length + '건</b>으로 교체합니다.<br>이 작업은 되돌릴 수 없습니다. (JSON 백업을 먼저 받아 두면 안전합니다)',
+        okText: '덮어쓰기', danger: true
+      }).then(function (ok) { if (ok) doIt(); });
+    } else {
+      doIt();
+    }
+  }
+
+  function downloadBillTemplate() {
+    if (!window.XLSX) { showToast('엑셀 모듈을 아직 불러오는 중입니다. 잠시 후 다시 시도해 주세요.', 'error'); return; }
+    const head = ['청구월', '건물명', '호수', '세입자명'].concat(ITEMS.map(function (i) { return i.label; })).concat(['합계', '납부상태', '납부액']);
+    const rows = [head];
+    SAMPLE_BILL_IMPORT_ROWS.forEach(function (r) {
+      const itemVals = r.slice(4, 11);
+      const total = itemVals.reduce(function (s, v) { return s + v; }, 0);
+      const st = r[11];
+      const paidVal = st === '완납' ? total : st === '부분납' ? r[12] : 0;
+      rows.push([r[0], r[1], r[2], r[3]].concat(itemVals).concat([total, st, paidVal]));
+    });
+    const ws = window.XLSX.utils.aoa_to_sheet(rows);
+    ws['!cols'] = [{ wch: 9 }, { wch: 14 }, { wch: 7 }, { wch: 12 }].concat(ITEMS.map(function () { return { wch: 11 }; })).concat([{ wch: 11 }, { wch: 9 }, { wch: 11 }]);
+    const wb = window.XLSX.utils.book_new();
+    window.XLSX.utils.book_append_sheet(wb, ws, '관리비 청구내역');
+    const guide = [
+      ['빌라매니저 — 관리비·수납 내역 엑셀 이관 표준 양식 작성 안내'],
+      ['1. 첫 번째 행은 헤더(열 이름)로 두세요. 헤더 이름이 같으면 자동으로 매핑됩니다.'],
+      ['2. 필수 열: 청구월, 건물명, 호수 (건물명+호수로 기존 세입자와 매칭합니다)'],
+      ['3. 청구월은 2026-11 / 2026.11 / 2026년 11월 / 202611 형식 모두 인식합니다.'],
+      ['4. 선택 열: 세입자명(참고), 기본관리비, 수도, 전기, 인터넷, 주차, 청소, 기타, 합계(총청구액), 납부상태, 납부액'],
+      ['5. 개별 항목이 비어 있고 합계(총청구액)만 있으면 그 총액을 기본관리비로 반영합니다.'],
+      ['6. 납부상태는 완납 / 미납 / 부분납 중 하나로 적어 주세요. 부분납이면 납부액에 실제 받은 금액을 적습니다.'],
+      ['7. 완납은 납부액을 비워도 되고, 미납은 납부액 0으로 처리됩니다. 비워 두면 납부액 기준으로 자동 판단합니다.'],
+      ['8. 이 샘플에는 가상 샘플 데이터(해오름빌 8세대 · 다온빌리지 6세대)의 2026-10 · 2026-11 내역이 들어 있습니다.'],
+      ['9. 표에 있는 금액·이름·건물은 모두 가상의 예시 값입니다.']
+    ];
+    const ws2 = window.XLSX.utils.aoa_to_sheet(guide);
+    ws2['!cols'] = [{ wch: 100 }];
+    window.XLSX.utils.book_append_sheet(wb, ws2, '작성 안내');
+    window.XLSX.writeFile(wb, '빌라매니저_관리비_내역_샘플.xlsx');
+    showToast('관리비 내역 샘플 엑셀을 다운로드했습니다. (2026-10 · 2026-11 각 14세대)', 'success');
+  }
+
   function exportDataXlsx() {
     if (!window.XLSX) { showToast('엑셀 모듈을 아직 불러오는 중입니다. 잠시 후 다시 시도해 주세요.', 'error'); return; }
     const wb = window.XLSX.utils.book_new();
@@ -1985,6 +2685,560 @@
   }
 
   /* ============================================================
+     11-B. 영수증 · 종이고지서 OCR 자동 수납 인식
+     ============================================================ */
+  let ocrState = null;
+  let ocrWorkerPromise = null;
+  let ocrTesseractLoading = null;
+
+  function ensureTesseractLoaded() {
+    if (window.Tesseract) return Promise.resolve();
+    if (!ocrTesseractLoading) {
+      ocrTesseractLoading = loadScript('vendor/tesseract/tesseract.min.js').catch(function (err) {
+        ocrTesseractLoading = null;
+        throw err;
+      });
+    }
+    return ocrTesseractLoading;
+  }
+
+  function ensureOcrWorker() {
+    if (ocrWorkerPromise) return ocrWorkerPromise;
+    const base = new URL('vendor/tesseract/', location.href).href;
+    ocrWorkerPromise = ensureTesseractLoaded().then(function () {
+      return window.Tesseract.createWorker('kor+eng', 1, {
+        workerPath: base + 'worker.min.js',
+        corePath: base + 'core',
+        langPath: base + 'lang',
+        gzip: true,
+        workerBlobURL: false,
+        logger: function (m) { if (ocrState && ocrState.busy) updateOcrProgress(m); },
+        errorHandler: function (e) { console.warn('OCR worker error', e); }
+      });
+    }).catch(function (err) {
+      ocrWorkerPromise = null;
+      throw err;
+    });
+    return ocrWorkerPromise;
+  }
+
+  function ocrStatusKr(status) {
+    const map = {
+      'loading tesseract core': 'OCR 엔진(코어) 불러오는 중',
+      'initializing tesseract': 'OCR 엔진 초기화 중',
+      'loading language traineddata': '한국어·영어 인식 데이터 불러오는 중',
+      'initializing api': '인식 준비 중',
+      'recognizing text': '글자 읽는 중'
+    };
+    return map[status] || String(status || '준비 중');
+  }
+
+  function updateOcrProgress(m) {
+    if (!m) return;
+    const pct = Math.max(0, Math.min(100, Math.round((Number(m.progress) || 0) * 100)));
+    const bar = document.getElementById('ocrProgressBar');
+    const txt = document.getElementById('ocrProgressText');
+    if (bar) bar.style.width = pct + '%';
+    if (txt) txt.textContent = ocrStatusKr(m.status) + ' · ' + pct + '%';
+  }
+
+  function parseReceiptText(text) {
+    const raw = String(text || '');
+    const out = { room: '', amount: 0, name: '', date: '', amounts: [] };
+
+    // 1) 날짜 (YYYY-MM-DD / YYYY.MM.DD / YYYY년 MM월 DD일)
+    let m = /(20\d{2})\s*[-.\/년]\s*(\d{1,2})\s*[-.\/월]\s*(\d{1,2})\s*일?/.exec(raw);
+    if (m) {
+      const y = +m[1], mo = +m[2], d = +m[3];
+      if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) out.date = y + '-' + pad2(mo) + '-' + pad2(d);
+    }
+
+    // 2) 호수 — '101호' / '(101호)' / '101 호'
+    m = /(\d{2,4})\s*호/.exec(raw);
+    if (m) out.room = String(+m[1]);
+
+    // 3) 금액 — '원'이 붙은 숫자 후보
+    const amtRe = /(\d[\d,.\s]{1,12}?)\s*원/g;
+    let mm;
+    while ((mm = amtRe.exec(raw)) !== null) {
+      const v = Number(mm[1].replace(/\D/g, ''));
+      if (v >= 100 && v <= 100000000) out.amounts.push(v);
+    }
+    // '금액' 키워드가 있는 줄의 숫자를 우선 사용
+    const lines = raw.split(/\r?\n/).map(function (s) { return s.replace(/\s+/g, ' ').trim(); }).filter(Boolean);
+    let byKey = 0;
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].indexOf('금액') >= 0) {
+        const a = /(\d[\d,.]{2,})/.exec(lines[i]);
+        if (a) { const v = Number(a[1].replace(/\D/g, '')); if (v >= 100) { byKey = v; break; } }
+        if (!a && lines[i + 1]) {
+          const b = /(\d[\d,.]{2,})/.exec(lines[i + 1]);
+          if (b) { const v2 = Number(b[1].replace(/\D/g, '')); if (v2 >= 100) { byKey = v2; break; } }
+        }
+      }
+    }
+    if (byKey > 0) out.amount = byKey;
+    else if (out.amounts.length) out.amount = out.amounts.slice().sort(function (a, b) { return b - a; })[0];
+
+    // 4) 입금자명 / 세입자명 — 등록된 세입자 이름이 원문에 보이면 우선 채택
+    let name = '';
+    const hitRoomTenant = out.room ? state.tenants.find(function (t) { return t.name && raw.indexOf(t.name) >= 0 && normalizeRoom(t.room) === out.room; }) : null;
+    if (hitRoomTenant) name = hitRoomTenant.name;
+    if (!name) {
+      const found = state.tenants.find(function (t) { return t.name && raw.indexOf(t.name) >= 0; });
+      if (found) name = found.name;
+    }
+    if (!name) {
+      for (let i = 0; i < lines.length; i++) {
+        const mm2 = /(?:입금자명|입금자|보내는\s*분|송금인|입금인|성명)\s*[:：]?\s*([가-힣]{2,6})/.exec(lines[i]);
+        if (mm2 && !/은행|주택|관리|예금주|받는/.test(mm2[1])) { name = mm2[1]; break; }
+      }
+    }
+    out.name = name;
+    return out;
+  }
+
+  function ocrCandidates(month, parsed) {
+    const room = String(parsed.room || '').replace(/[^\dA-Za-z]/g, '');
+    const name = String(parsed.name || '').replace(/\s+/g, '');
+    const amount = Number(parsed.amount) || 0;
+    const out = [];
+    state.tenants.forEach(function (t) {
+      const bill = state.bills[billKey(month, t.id)] || null;
+      if (t.status === '퇴실' && !bill) return;
+      let score = 0; const why = [];
+      const troom = String(t.room).replace(/\s+/g, '');
+      if (room && troom === room) { score += 60; why.push('호수 일치'); }
+      if (name && t.name && (t.name === name || name.indexOf(t.name) >= 0)) { score += 50; why.push('입금자명 일치'); }
+      if (bill) {
+        const tot = billTotal(bill), pd = billPaidAmount(bill), outd = Math.max(0, tot - pd);
+        if (amount > 0) {
+          if (outd > 0 && amount === outd) { score += 30; why.push('미납액 일치'); }
+          else if (amount === tot) { score += 25; why.push('청구금액 일치'); }
+        }
+      }
+      if (score > 0) out.push({ tid: t.id, bill: bill, score: score, why: why });
+    });
+    out.sort(function (a, b) { return b.score - a.score; });
+    return out;
+  }
+
+  function ocrPickTenant() {
+    const cands = ocrCandidates(ocrState.month, ocrState.parsed);
+    ocrState.tenantId = (cands.length && cands[0].score >= 50) ? cands[0].tid : '';
+    ocrState.userPicked = false;
+  }
+
+  function pickOcrDemoTarget(month) {
+    const rows = billingRows(month, 'all').filter(function (r) { return billTotal(r.bill) > 0; });
+    if (!rows.length) return null;
+    const pick = rows.find(function (r) { return r.bill.status === 'unpaid'; })
+      || rows.find(function (r) { return r.bill.status === 'partial'; })
+      || rows[0];
+    const tot = billTotal(pick.bill), paid = billPaidAmount(pick.bill);
+    const outd = Math.max(0, tot - paid);
+    return { tenant: pick.tenant, bill: pick.bill, amount: outd > 0 ? outd : tot, outstanding: outd, total: tot, status: pick.bill.status };
+  }
+
+  function drawSampleReceiptCanvas(month) {
+    const target = pickOcrDemoTarget(month);
+    if (!target) return { error: '이 달에 청구 내역이 없습니다. 먼저 청구서를 만들거나 관리비 엔진을 이관해 주세요.' };
+    const t = target.tenant;
+    const s = state.settings;
+    const canvas = document.createElement('canvas');
+    const W = 1000, H = 860;
+    canvas.width = W; canvas.height = H;
+    const c = canvas.getContext('2d');
+    c.fillStyle = '#ffffff'; c.fillRect(0, 0, W, H);
+    c.strokeStyle = '#16305c'; c.lineWidth = 5; c.strokeRect(26, 26, W - 52, H - 52);
+    c.textAlign = 'left'; c.textBaseline = 'top';
+    c.fillStyle = '#0b1f3f';
+    c.font = 'bold 46px "Malgun Gothic","Apple SD Gothic Neo",sans-serif';
+    c.fillText((s.bankName || '가상은행') + ' 무통장 입금 영수증', 64, 62);
+    c.fillStyle = '#2563eb'; c.fillRect(64, 128, W - 128, 4);
+    const dd = String(target.amount);
+    const rows = [
+      ['입금일자', month + '-28 14:32', false],
+      ['입금금액', won(target.amount) + ' 원', true],
+      ['입금자명', t.name + ' (' + t.room + '호)', false],
+      ['보내는분', t.name, false],
+      ['받는분', s.companyName || '(주)한빛주택관리', false],
+      ['입금계좌', (s.bankName || '') + ' ' + (s.accountNo || ''), false],
+      ['거래번호', '2026' + pad2(+month.slice(5, 7) || 11) + '28-008821', false]
+    ];
+    let y = 166;
+    rows.forEach(function (r) {
+      c.fillStyle = '#44506a';
+      c.font = 'bold 32px "Malgun Gothic",sans-serif';
+      c.fillText(r[0], 70, r[2] ? y + 8 : y + 4);
+      c.fillStyle = '#0b1f3f';
+      c.font = r[2] ? 'bold 48px "Malgun Gothic",sans-serif' : 'bold 34px "Malgun Gothic",sans-serif';
+      c.fillText(r[1], 330, r[2] ? y - 4 : y);
+      y += r[2] ? 92 : 66;
+    });
+    c.fillStyle = '#0f8a5f';
+    c.font = 'bold 32px "Malgun Gothic",sans-serif';
+    c.fillText('위 금액을 정상적으로 입금하였습니다.', 70, H - 104);
+    c.strokeStyle = '#c92a2a'; c.lineWidth = 5;
+    c.beginPath(); c.arc(W - 150, H - 112, 60, 0, Math.PI * 2); c.stroke();
+    c.fillStyle = '#c92a2a'; c.font = 'bold 30px "Malgun Gothic",sans-serif'; c.textAlign = 'center';
+    c.fillText('입금', W - 150, H - 148);
+    c.fillText('완료', W - 150, H - 110);
+    c.textAlign = 'left';
+    return { canvas: canvas, target: target, note: '가상의 샘플 은행 입금 영수증으로 시연합니다. (' + buildingName(t.buildingId) + ' ' + t.room + '호 ' + t.name + ' · ' + won(target.amount) + '원)' };
+  }
+
+  function drawSamplePaperBillCanvas(month) {
+    const target = pickOcrDemoTarget(month);
+    if (!target) return { error: '이 달에 청구 내역이 없습니다.' };
+    const t = target.tenant;
+    const s = state.settings;
+    const canvas = document.createElement('canvas');
+    const W = 1000, H = 860;
+    canvas.width = W; canvas.height = H;
+    const c = canvas.getContext('2d');
+    c.fillStyle = '#ffffff'; c.fillRect(0, 0, W, H);
+    c.strokeStyle = '#16305c'; c.lineWidth = 5; c.strokeRect(26, 26, W - 52, H - 52);
+    c.textAlign = 'left'; c.textBaseline = 'top';
+    c.fillStyle = '#0b1f3f';
+    c.font = 'bold 46px "Malgun Gothic",sans-serif';
+    c.fillText('관리비 납부 고지서', 64, 58);
+    c.fillStyle = '#667085';
+    c.font = 'bold 30px "Malgun Gothic",sans-serif';
+    c.fillText(s.companyName || '(주)한빛주택관리', 64, 118);
+    c.fillStyle = '#2563eb'; c.fillRect(64, 162, W - 128, 4);
+    const rows = [
+      ['청구월', ymLabel(month), false],
+      ['호실', buildingName(t.buildingId) + ' ' + t.room + '호', false],
+      ['성명', t.name, false],
+      ['납부하실 금액', won(target.total) + ' 원', true],
+      ['납부기한', month + '-30', false],
+      ['입금계좌', (s.bankName || '') + ' ' + (s.accountNo || ''), false],
+      ['예금주', s.accountHolder || '', false]
+    ];
+    let y = 190;
+    rows.forEach(function (r) {
+      c.fillStyle = '#44506a';
+      c.font = 'bold 32px "Malgun Gothic",sans-serif';
+      c.fillText(r[0], 70, r[2] ? y + 8 : y + 4);
+      c.fillStyle = r[2] ? '#c92a2a' : '#0b1f3f';
+      c.font = r[2] ? 'bold 52px "Malgun Gothic",sans-serif' : 'bold 34px "Malgun Gothic",sans-serif';
+      c.fillText(r[1], 350, r[2] ? y - 6 : y);
+      y += r[2] ? 100 : 66;
+    });
+    c.fillStyle = '#667085'; c.font = 'bold 28px "Malgun Gothic",sans-serif';
+    c.fillText('※ 입금자명은 호수+이름으로 적어 주세요.', 70, H - 96);
+    return { canvas: canvas, target: target, note: '가상의 샘플 종이고지서로 시연합니다. (' + buildingName(t.buildingId) + ' ' + t.room + '호 ' + t.name + ' · 청구금액 ' + won(target.total) + '원)' };
+  }
+
+  function fileToCanvas(file) {
+    return new Promise(function (resolve, reject) {
+      const img = new Image();
+      const url = URL.createObjectURL(file);
+      img.onload = function () {
+        try {
+          const w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+          let scale = 1;
+          if (w > 1400) scale = 1400 / w;
+          else if (w < 600) scale = Math.min(2, 1200 / w);
+          const cw = Math.max(1, Math.round(w * scale)), ch = Math.max(1, Math.round(h * scale));
+          const cv = document.createElement('canvas');
+          cv.width = cw; cv.height = ch;
+          const ctx = cv.getContext('2d');
+          ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, cw, ch);
+          ctx.drawImage(img, 0, 0, cw, ch);
+          URL.revokeObjectURL(url);
+          resolve(cv);
+        } catch (err) { URL.revokeObjectURL(url); reject(err); }
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('이미지를 읽지 못했습니다.')); };
+      img.src = url;
+    });
+  }
+
+  async function runOcrCanvas(wrap, canvas, sampleNote) {
+    if (!ocrState || ocrState.busy) return;
+    ocrState.busy = true;
+    ocrState.err = '';
+    ocrState.text = '';
+    ocrState.sampleNote = sampleNote || '';
+    try { ocrState.imgUrl = canvas.toDataURL('image/png'); } catch (e) { ocrState.imgUrl = ''; }
+    renderOcr(wrap);
+    try {
+      const worker = await ensureOcrWorker();
+      const res = await worker.recognize(canvas);
+      ocrState.text = (res && res.data && res.data.text) ? res.data.text : '';
+      ocrState.parsed = parseReceiptText(ocrState.text);
+      ocrPickTenant();
+    } catch (err) {
+      console.warn('OCR 실패', err);
+      ocrState.err = 'OCR 인식에 실패했습니다. (' + (err && err.message ? err.message : err) + ') 아래 칸에 호수와 금액을 직접 입력해도 매칭·처리할 수 있습니다.';
+      ocrState.parsed = { room: '', amount: 0, name: '', date: '' };
+      ocrState.tenantId = '';
+    } finally {
+      ocrState.busy = false;
+      if (document.body.contains(wrap)) renderOcr(wrap);
+    }
+  }
+
+  async function handleOcrImageFile(wrap, file) {
+    if (!/^image\//i.test(file.type || '')) { showToast('이미지 파일(png · jpg · webp · bmp)만 올릴 수 있습니다.', 'error'); return; }
+    try {
+      const canvas = await fileToCanvas(file);
+      await runOcrCanvas(wrap, canvas, '업로드한 이미지: ' + (file.name || ''));
+    } catch (err) {
+      console.warn(err);
+      showToast('이미지를 읽지 못했습니다: ' + (err && err.message ? err.message : err), 'error');
+    }
+  }
+
+  function bindOcrEvents(wrap) {
+    wrap.addEventListener('click', function (e) {
+      const btn = e.target.closest('[data-ocr]');
+      if (!btn || btn.disabled || !ocrState) return;
+      const act = btn.dataset.ocr;
+      if (act === 'sample-receipt' || act === 'sample-bill') {
+        if (ocrState.busy) { showToast('OCR 인식 중입니다. 잠시만 기다려 주세요.'); return; }
+        const r = act === 'sample-receipt' ? drawSampleReceiptCanvas(ocrState.month) : drawSamplePaperBillCanvas(ocrState.month);
+        if (r.error) { showToast(r.error, 'error'); return; }
+        ocrState.parsed = { room: '', amount: 0, name: '', date: '' };
+        ocrState.tenantId = '';
+        runOcrCanvas(wrap, r.canvas, r.note);
+      } else if (act.indexOf('act-') === 0) {
+        applyOcrAction(wrap, act);
+      }
+    });
+    wrap.addEventListener('change', function (e) {
+      const el = e.target;
+      if (!ocrState) return;
+      if (el.id === 'ocrMonth') { ocrState.month = el.value || currentYm(); ocrPickTenant(); renderOcr(wrap); return; }
+      if (el.id === 'ocrRoom') { ocrState.parsed.room = String(el.value || '').replace(/\D/g, '').slice(0, 5); ocrPickTenant(); renderOcr(wrap); return; }
+      if (el.id === 'ocrAmount') { ocrState.parsed.amount = Math.max(0, Math.round(Number(String(el.value || '').replace(/[^\d]/g, '')) || 0)); ocrPickTenant(); renderOcr(wrap); return; }
+      if (el.id === 'ocrName') { ocrState.parsed.name = el.value.trim(); ocrPickTenant(); renderOcr(wrap); return; }
+      if (el.id === 'ocrDate') { ocrState.parsed.date = el.value.trim(); return; }
+      if (el.id === 'ocrTenant') { ocrState.tenantId = el.value; ocrState.userPicked = true; renderOcr(wrap); return; }
+      if (el.id === 'ocrFile') {
+        const f = el.files && el.files[0];
+        el.value = '';
+        if (f) handleOcrImageFile(wrap, f);
+      }
+    });
+    wrap.addEventListener('dragover', function (e) {
+      if (e.target.closest && e.target.closest('#ocrDrop')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; }
+    });
+    wrap.addEventListener('drop', function (e) {
+      const dz = e.target.closest && e.target.closest('#ocrDrop');
+      if (!dz || !ocrState) return;
+      e.preventDefault();
+      const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (f) handleOcrImageFile(wrap, f);
+    });
+  }
+
+  function applyOcrAction(wrap, act) {
+    const t = state.tenants.find(function (x) { return x.id === ocrState.tenantId; });
+    if (!t) { showToast('반영할 세대를 먼저 선택해 주세요.', 'error'); return; }
+    const month = ocrState.month;
+    const amount = Math.max(0, Math.round(Number(ocrState.parsed.amount) || 0));
+    const k = billKey(month, t.id);
+    let bill = state.bills[k] || null;
+    const label = buildingName(t.buildingId) + ' ' + t.room + '호 ' + t.name + ' · ' + ymLabel(month);
+    const done = function (msg, type) {
+      save();
+      ui.tab = 'billing';
+      ui.billYm = month;
+      if (ui.billBuilding !== 'all' && !buildingById(ui.billBuilding)) ui.billBuilding = 'all';
+      closeModal(wrap);
+      render();
+      showToast(msg, type || 'success');
+    };
+
+    if (act === 'act-paid') {
+      if (!bill) { state.bills[k] = makeDefaultBill(t, month); bill = state.bills[k]; }
+      bill.status = 'paid'; bill.paid = 0;
+      done('✅ ' + label + ' 완납 처리 완료');
+      return;
+    }
+    if (act === 'act-partial') {
+      if (amount <= 0) { showToast('입금 금액을 먼저 입력해 주세요.', 'error'); return; }
+      if (!bill) { state.bills[k] = makeDefaultBill(t, month); bill = state.bills[k]; }
+      const tot = billTotal(bill);
+      const cur = billPaidAmount(bill);
+      const newPaid = Math.min(tot, cur + amount);
+      if (newPaid >= tot) { bill.status = 'paid'; bill.paid = 0; done('✅ ' + label + ' · 입금 ' + won(amount) + '원 반영 → 완납 처리 완료'); }
+      else { bill.status = 'partial'; bill.paid = newPaid; done('💸 ' + label + ' · 부분납 ' + won(newPaid) + '원 반영 (' + won(tot) + '원 중)'); }
+      return;
+    }
+    if (act === 'act-add-other') {
+      if (amount <= 0) { showToast('추가할 금액을 먼저 입력해 주세요.', 'error'); return; }
+      if (!bill) { state.bills[k] = makeDefaultBill(t, month); bill = state.bills[k]; }
+      bill.items.other = Math.max(0, Number(bill.items.other) || 0) + amount;
+      if (bill.status === 'partial') bill.paid = Math.min(Number(bill.paid) || 0, billTotal(bill));
+      save();
+      showToast('➕ 기타 항목에 ' + won(amount) + '원을 추가했습니다. (' + label + ')', 'success');
+      ocrPickTenant();
+      if (document.body.contains(wrap)) renderOcr(wrap);
+      return;
+    }
+    if (act === 'act-create') {
+      if (amount <= 0) { showToast('반영할 금액을 먼저 입력해 주세요.', 'error'); return; }
+      const items = {};
+      ITEMS.forEach(function (it) { items[it.key] = 0; });
+      items.other = amount;
+      state.bills[k] = { items: items, status: 'paid', paid: 0 };
+      done('➕ ' + label + ' · 미등록 금액 ' + won(amount) + '원을 기타 항목 청구로 등록하고 완납 처리했습니다.');
+      return;
+    }
+  }
+
+  function renderOcr(wrap) {
+    const root = wrap.querySelector('#ocrRoot');
+    if (!root || !ocrState) return;
+    const month = ocrState.month;
+    const monthSet = {};
+    Object.keys(state.bills).forEach(function (k) { monthSet[k.split('|')[0]] = true; });
+    monthSet[month] = true;
+    monthSet[currentYm()] = true;
+    const months = Object.keys(monthSet).sort().reverse();
+    const monthOpts = months.map(function (m) {
+      return '<option value="' + esc(m) + '"' + (m === month ? ' selected' : '') + '>' + esc(ymLabel(m)) + ' (' + esc(m) + ')</option>';
+    }).join('');
+
+    const p = ocrState.parsed || { room: '', amount: 0, name: '', date: '' };
+    const amount = Math.max(0, Math.round(Number(p.amount) || 0));
+    const cands = ocrCandidates(month, p);
+    let tenant = null;
+    if (ocrState.tenantId) tenant = state.tenants.find(function (t) { return t.id === ocrState.tenantId; }) || null;
+    if (!tenant) ocrState.tenantId = '';
+
+    const rows = billingRows(month, 'all');
+    const candIds = cands.map(function (c) { return c.tid; });
+    const optList = ['<option value="">— 반영할 세대를 선택하세요 —</option>'];
+    cands.forEach(function (c) {
+      const t = state.tenants.find(function (x) { return x.id === c.tid; });
+      if (!t) return;
+      const why = c.why.length ? ' · ' + c.why.join(', ') : '';
+      optList.push('<option value="' + t.id + '"' + (t.id === ocrState.tenantId ? ' selected' : '') + '>⭐ ' + esc(buildingName(t.buildingId) + ' ' + t.room + '호 · ' + t.name) + esc(why) + '</option>');
+    });
+    rows.forEach(function (r) {
+      if (candIds.indexOf(r.tenant.id) >= 0) return;
+      const t = r.tenant;
+      optList.push('<option value="' + t.id + '"' + (t.id === ocrState.tenantId ? ' selected' : '') + '> ' + esc(buildingName(t.buildingId) + ' ' + t.room + '호 · ' + t.name) + '</option>');
+    });
+
+    let infoHtml = '';
+    let actionHtml = '';
+    if (!tenant) {
+      infoHtml = '<div class="ocr-no-match">' + (cands.length ? '자동 매칭 후보가 여러 개입니다. 위 선택 상자에서 세대를 골라 주세요.' : (ocrState.text ? '일치하는 세대를 찾지 못했습니다. 호수·입금자명을 고치거나 위에서 직접 선택하세요.' : '영수증을 올리거나 샘플로 시연하면 호수·금액·입금자명을 자동으로 읽어 매칭합니다.')) + '</div>';
+    } else {
+      const bill = state.bills[billKey(month, tenant.id)] || null;
+      infoHtml = '<div class="ocr-match-card"><div class="ocr-match-top"><b>' + esc(buildingName(tenant.buildingId) + ' ' + tenant.room + '호') + '</b><span>' + esc(tenant.name) + ' 님</span></div>';
+      if (bill) {
+        const tot = billTotal(bill), pd = billPaidAmount(bill), outd = Math.max(0, tot - pd);
+        const st = bill.status;
+        infoHtml += '<div class="ocr-match-grid">' +
+          '<div><span>청구 합계</span><b>' + won(tot) + '원</b></div>' +
+          '<div><span>수납액</span><b>' + won(pd) + '원</b></div>' +
+          '<div><span>미납액</span><b class="' + (outd > 0 ? 'red' : 'green') + '">' + won(outd) + '원</b></div>' +
+          '<div><span>납부 상태</span><b><span class="badge ' + (st === 'paid' ? 'green' : st === 'partial' ? 'amber' : 'red') + '">' + STATUS_LABEL[st] + '</span></b></div>' +
+        '</div>';
+        if (st === 'paid') {
+          actionHtml = '<div class="ocr-actions">' +
+            '<button type="button" class="btn" disabled>✅ 이미 완납된 세대입니다</button>' +
+            '<button type="button" class="btn ghost" data-ocr="act-add-other"' + (amount <= 0 ? ' disabled' : '') + '>➕ 미등록 금액 ' + won(amount) + '원을 기타 항목에 추가</button>' +
+          '</div>';
+        } else {
+          let hint = '';
+          if (amount <= 0) hint = '입금 금액을 입력하면 부분납 금액을 계산합니다.';
+          else if (outd > 0 && amount === outd) hint = '💡 입금액이 미납액 ' + won(outd) + '원과 일치합니다 → [완납 처리]를 누르세요.';
+          else if (amount === tot) hint = '💡 입금액이 청구금액과 일치합니다 → [완납 처리]를 누르세요.';
+          else if (outd > 0 && amount < outd) hint = '💡 입금액이 미납액보다 적습니다 → [부분납 반영]을 누르세요.';
+          else if (outd > 0 && amount > outd) hint = '⚠️ 입금액이 미납액보다 큽니다. 확인 후 [완납 처리]하세요.';
+          actionHtml = '<div class="ocr-actions">' +
+            '<button type="button" class="btn primary" data-ocr="act-paid">✅ 완납 처리' + (amount > 0 ? ' (입금액 ' + won(amount) + '원)' : '') + '</button>' +
+            '<button type="button" class="btn" data-ocr="act-partial"' + (amount <= 0 ? ' disabled' : '') + '>💸 부분납 반영 (입금액 ' + won(amount) + '원)</button>' +
+            '<button type="button" class="btn ghost" data-ocr="act-add-other"' + (amount <= 0 ? ' disabled' : '') + '>➕ 미등록 금액 ' + won(amount) + '원을 기타 항목에 추가</button>' +
+          '</div><p class="small muted ocr-hint">' + esc(hint) + '</p>';
+        }
+      } else {
+        infoHtml += '<div class="ocr-no-bill">이 달(' + esc(ymLabel(month)) + ') 청구서가 아직 없습니다.</div>';
+        actionHtml = '<div class="ocr-actions">' +
+          '<button type="button" class="btn primary" data-ocr="act-create"' + (amount <= 0 ? ' disabled' : '') + '>➕ 미등록 금액 ' + won(amount) + '원을 기타 항목 새 청구로 반영 + 완납 처리</button>' +
+        '</div><p class="small muted ocr-hint">영수증 금액이 청구 내역에 없는 경우, 기타 항목으로 새 청구를 만들고 완납 처리합니다.</p>';
+      }
+      infoHtml += '</div>';
+    }
+
+    root.innerHTML = '' +
+      '<div class="ocr-top">' +
+        '<label class="field-inline">청구 월 <select id="ocrMonth" class="input">' + monthOpts + '</select></label>' +
+        '<button type="button" class="btn sm" data-ocr="sample-receipt">🏦 샘플 입금 영수증으로 시연</button>' +
+        '<button type="button" class="btn sm" data-ocr="sample-bill">🧾 샘플 종이고지서로 시연</button>' +
+      '</div>' +
+      '<div class="ocr-grid">' +
+        '<div class="ocr-left">' +
+          '<div id="ocrDrop" class="dropzone ocr-drop">' +
+            '<div class="dz-icon">📷</div>' +
+            '<b>영수증 · 납부확인증 · 종이고지서 사진을 여기로 끌어다 놓으세요</b>' +
+            '<span>.png · .jpg · .jpeg · .webp · .bmp 이미지 · 글자가 크게 찍힌 사진일수록 정확합니다 · 이미지는 브라우저 밖으로 나가지 않습니다</span>' +
+            '<label class="btn primary">이미지 선택<input type="file" id="ocrFile" accept="image/*" hidden></label>' +
+          '</div>' +
+          (ocrState.busy ? '<div class="ocr-progress"><div class="progress"><i id="ocrProgressBar" style="width:0%"></i></div><span id="ocrProgressText" class="small muted">OCR 엔진 준비 중…</span></div>' : '') +
+          (ocrState.err ? '<div class="warn-box ocr-err">⚠️ ' + esc(ocrState.err) + '</div>' : '') +
+          (ocrState.sampleNote ? '<p class="small muted ocr-sample-note">' + esc(ocrState.sampleNote) + '</p>' : '') +
+          (ocrState.imgUrl ? '<div class="ocr-preview"><img src="' + ocrState.imgUrl + '" alt="인식한 이미지 미리보기"></div>' : '') +
+          (ocrState.text ? '<details class="ocr-raw"><summary>인식된 원문 보기 (' + ocrState.text.split(/\r?\n/).filter(Boolean).length + '줄)</summary><pre>' + esc(ocrState.text) + '</pre></details>' : '') +
+        '</div>' +
+        '<div class="ocr-right">' +
+          '<div class="ocr-card">' +
+            '<div class="step-head"><span class="step-no">1</span><h4>OCR 인식 결과 (수정 가능)</h4></div>' +
+            '<div class="ocr-fields">' +
+              '<label class="ocr-field"><span>호수</span><input id="ocrRoom" class="input" value="' + esc(p.room || '') + '" placeholder="예: 302" inputmode="numeric"></label>' +
+              '<label class="ocr-field"><span>입금 금액 (원)</span><input id="ocrAmount" class="input" value="' + (amount ? amount : '') + '" placeholder="예: 131000" inputmode="numeric"></label>' +
+              '<label class="ocr-field"><span>입금자명</span><input id="ocrName" class="input" value="' + esc(p.name || '') + '" placeholder="예: 강소율"></label>' +
+              '<label class="ocr-field"><span>입금일자</span><input id="ocrDate" class="input" value="' + esc(p.date || '') + '" placeholder="예: 2026-11-28"></label>' +
+            '</div>' +
+          '</div>' +
+          '<div class="ocr-card">' +
+            '<div class="step-head"><span class="step-no">2</span><h4>세입자 매칭 · ' + esc(ymLabel(month)) + ' 청구</h4>' +
+              (cands.length ? '<span class="small muted">자동 매칭 후보 ' + cands.length + '건</span>' : '') + '</div>' +
+            '<select id="ocrTenant" class="input ocr-tenant-select">' + optList.join('') + '</select>' +
+            infoHtml +
+            '<div class="step-head" style="margin-top:14px"><span class="step-no">3</span><h4>확인 후 반영</h4></div>' +
+            actionHtml +
+          '</div>' +
+        '</div>' +
+      '</div>';
+  }
+
+  function openOcrModal() {
+    ocrState = {
+      month: ui.billYm || currentYm(),
+      busy: false, err: '', text: '', sampleNote: '',
+      parsed: { room: '', amount: 0, name: '', date: '' },
+      tenantId: '', userPicked: false, imgUrl: ''
+    };
+    const wrap = openModal({
+      title: '📷 영수증 · 종이고지서 OCR 자동 수납 인식',
+      size: 'ocr-modal',
+      bodyHtml: '<div id="ocrRoot"></div>',
+      onMount: function (w) {
+        bindOcrEvents(w);
+        renderOcr(w);
+        // 모달을 여는 동안 OCR 엔진(한국어+영어)을 미리 불러 둡니다.
+        ensureOcrWorker().catch(function (err) {
+          console.warn('OCR 엔진 로드 실패', err);
+          if (ocrState && !ocrState.busy && !ocrState.text) {
+            ocrState.err = 'OCR 엔진을 불러오지 못했습니다. (' + (err && err.message ? err.message : err) + ') 아래 칸에 호수와 금액을 직접 입력해도 매칭·처리할 수 있습니다.';
+            if (document.body.contains(w)) renderOcr(w);
+          }
+        });
+      }
+    });
+    return wrap;
+  }
+
+  /* ============================================================
      12. 업체 설정
      ============================================================ */
   function renderSettings() {
@@ -2008,6 +3262,7 @@
                 '</select>' +
                 '<span class="inline-day" id="dueDayWrap"' + (s.dueType === 'day' ? '' : ' hidden') + '><input id="setDueDay" type="number" class="input" min="1" max="28" value="' + (Number(s.dueDay) || 25) + '"><span>일</span></span>' +
               '</div></label>' +
+            '<label class="form-field span2"><span>금융결제원 지로번호 (선택 · 7자리)</span><input id="setGiroNo" class="input" inputmode="numeric" maxlength="7" value="' + esc(s.giroNo || '') + '" placeholder="예: 1234567 (비워 두면 계좌 납부용)"><small class="field-help">실제 은행 공과금 수납기(ATM) 스캔 수납을 쓰시려면 금융결제원 지로 이용기관 등록 후 발급받은 7자리 지로번호가 필요합니다.</small></label>' +
             '<label class="form-field span2"><span>입금 안내 문구 (스마트 고지서 하단)</span><input id="setBillMemo" class="input" value="' + esc(s.billMemo) + '" placeholder="예: 입금 시 세입자 성명(호수)으로 입금해 주세요."></label>' +
           '</div>' +
           '<div class="form-actions"><button type="button" class="btn primary" data-action="save-settings">설정 저장</button></div>' +
@@ -2049,6 +3304,11 @@
     const dueType = g('setDueType') === 'day' ? 'day' : 'eom';
     let dueDay = Math.round(Number(g('setDueDay')) || 25);
     dueDay = Math.min(28, Math.max(1, dueDay));
+    const giroNo = g('setGiroNo').replace(/\D/g, '');
+    if (giroNo && giroNo.length !== 7) {
+      showToast('지로번호는 숫자 7자리로 입력해 주세요. (비워 두면 계좌 납부용)', 'error');
+      return;
+    }
     state.settings = Object.assign({}, state.settings, {
       companyName: companyName,
       contact: g('setContact').trim(),
@@ -2057,7 +3317,8 @@
       accountHolder: g('setAccountHolder').trim(),
       dueType: dueType,
       dueDay: dueDay,
-      billMemo: g('setBillMemo').trim()
+      billMemo: g('setBillMemo').trim(),
+      giroNo: giroNo
     });
     save();
     render();
@@ -2078,6 +3339,7 @@
         state.settings.billMemo = keepSettings.billMemo;
         state.settings.dueType = keepSettings.dueType;
         state.settings.dueDay = keepSettings.dueDay;
+        state.settings.giroNo = keepSettings.giroNo || '';
       }
       ensureBillsForMonth(currentYm());
       ui.tenantBuilding = 'all'; ui.tenantSearch = ''; ui.tenantShowMoved = false;
@@ -2138,11 +3400,11 @@
     root.innerHTML = '<div class="tenant-shell">' +
       '<div class="tenant-head"><span class="tenant-dot"></span>모바일 스마트 고지서</div>' +
       '<div class="bill-card" id="tenantBillCard">' + billCardInner(payload) + '</div>' +
-      '<div class="tenant-actions"><button type="button" class="btn ghost block" id="tenantPrintBtn">🖨 인쇄 · PDF로 저장</button></div>' +
+      '<div class="tenant-actions"><button type="button" class="btn ghost block" id="tenantPrintBtn">🖨 은행 납부용 큰 글씨 인쇄 · PDF로 저장</button></div>' +
       '<p class="tenant-foot-note">' + esc(payload.co || '') + '에서 발송한 모바일 고지서입니다.<br>문의 전화 ' + esc(payload.tel || '-') + '</p>' +
     '</div>';
     const btn = document.getElementById('tenantPrintBtn');
-    if (btn) btn.addEventListener('click', function () { printBillHTML(payload); });
+    if (btn) btn.addEventListener('click', function () { printBillHTML(payload, location.href); });
   }
 
   /* ============================================================
@@ -2225,6 +3487,23 @@
         importState = null;
         renderImportPanel();
         break;
+      case 'excel-tab':
+        ui.excelTab = el.dataset.xtab === 'bills' ? 'bills' : 'tenants';
+        renderExcelTab();
+        break;
+      case 'download-bill-template':
+        downloadBillTemplate();
+        break;
+      case 'do-bill-import':
+        performBillImport();
+        break;
+      case 'clear-bill-import':
+        billImportState = null;
+        renderBillImportPanel();
+        break;
+      case 'open-ocr':
+        openOcrModal();
+        break;
       default:
         break;
     }
@@ -2282,6 +3561,29 @@
       if (!importState) return;
       importState.sheetName = el.value;
       loadImportSheet();
+      return;
+    }
+    if (el.id === 'billImportSheet') {
+      if (!billImportState) return;
+      billImportState.sheetName = el.value;
+      loadBillImportSheet();
+      return;
+    }
+    if (el.matches('[data-bmap-col]')) {
+      if (!billImportState) return;
+      const col = Number(el.dataset.bmapCol);
+      const val = el.value;
+      if (val) {
+        billImportState.mapping = billImportState.mapping.map(function (f, i) { return (i !== col && f === val) ? '' : f; });
+      }
+      billImportState.mapping[col] = val;
+      renderBillImportPanel();
+      return;
+    }
+    if (el.name === 'billImportMode') {
+      if (!billImportState) return;
+      billImportState.mode = el.value === 'replace' ? 'replace' : 'merge';
+      renderBillImportPanel();
       return;
     }
     if (el.matches('[data-map-col]')) {
