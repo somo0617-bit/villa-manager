@@ -318,7 +318,7 @@ input[type=number] { -moz-appearance: textfield; appearance: textfield; }
 .data-table tbody tr:hover { background: #fafcff; }
 .data-table th.num, .data-table td.num { text-align: right; }
 .data-table .room-no { font-weight: 800; color: var(--navy); }
-.lease-cell { display: flex; flex-direction: column; gap: 3px; white-space: nowrap; }
+.lease-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; white-space: nowrap; }
 .lease-cell span.dates { font-size: 12.5px; color: var(--text-2); }
 .actions-cell { white-space: nowrap; }
 .actions-cell .btn { margin-right: 3px; }
