@@ -432,7 +432,7 @@ input[type=number] { -moz-appearance: textfield; appearance: textfield; }
 .map-src b { display: block; font-size: 13px; color: var(--navy); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .map-src small { display: block; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
 .map-arrow { color: var(--muted); font-weight: 800; }
-.map-select { width: 132px !important; flex: 0 0 132px; padding: 6px 8px !important; font-size: 12.5px !important; font-weight: 700; }
+.map-select { width: 150px !important; flex: 0 0 150px; padding: 6px 8px !important; font-size: 12.5px !important; font-weight: 700; }
 .warn-box { margin-top: 10px; background: var(--amber-soft); color: var(--amber); border: 1px solid #f3d9a4; border-radius: 10px; padding: 9px 12px; font-size: 12.5px; font-weight: 700; }
 
 .preview-wrap { border: 1px solid var(--line); border-radius: 12px; max-height: 360px; overflow: auto; }
@@ -504,6 +504,47 @@ button.sheet-chip:hover { border-color: var(--blue); }
 .default-map-row label span { font-size: 11px; color: var(--muted); font-weight: 600; }
 .default-map-row .input { width: 170px; padding: 6px 9px; font-size: 12.5px; font-weight: 700; }
 .preview-table td .row-note { display: block; font-size: 11px; color: var(--muted); font-weight: 700; }
+.preview-table td .row-note.match { color: var(--green); }
+.preview-table td .row-note.new { color: var(--blue-dark); }
+
+/* ---------- 표 긁어서 붙여넣기 · 주소별 건물 자동 분류 ---------- */
+.import-src-switch { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; background: #eef2f9; border: 1px solid var(--line); border-radius: 12px; padding: 4px; }
+.isrc-btn {
+  flex: 1 1 180px; border: 1px solid transparent; background: transparent; color: var(--text-2);
+  border-radius: 9px; padding: 9px 12px; font-weight: 800; font-size: 13px; cursor: pointer; font-family: inherit;
+  transition: all 0.15s;
+}
+.isrc-btn:hover { background: #ffffff; border-color: var(--line); }
+.isrc-btn.active { background: var(--navy); border-color: var(--navy); color: #fff; box-shadow: 0 2px 8px rgba(11, 31, 63, 0.2); }
+.paste-pane { border: 2px dashed #b8c8e4; border-radius: 14px; background: #f7faff; padding: 12px; }
+.paste-area {
+  width: 100%; min-height: 150px; resize: vertical; border: 1px solid var(--blue-line); border-radius: 10px;
+  background: #fff; padding: 11px 12px; font-family: ui-monospace, 'D2Coding', 'Consolas', 'Menlo', monospace;
+  font-size: 12.5px; line-height: 1.55; color: var(--text); white-space: pre; overflow: auto;
+}
+.paste-area:focus { outline: 2px solid var(--blue); outline-offset: 1px; border-color: var(--blue); }
+.paste-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.paste-hint { font-size: 11.5px; color: var(--muted); font-weight: 600; }
+
+.bld-group-wrap { margin: 0 0 10px; background: #f8fafd; border: 1px solid var(--line-2); border-radius: 12px; padding: 9px 11px; }
+.bld-group-title { font-size: 12px; font-weight: 800; color: var(--text-2); margin-bottom: 6px; }
+.bld-group-title b { color: var(--navy); }
+.bld-group-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.bld-group-chip {
+  display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  border: 1px solid var(--blue-line); background: var(--blue-soft); color: var(--blue-dark);
+  border-radius: 999px; padding: 4px 11px; font-size: 12px; font-weight: 700; line-height: 1.35;
+}
+.bld-group-chip b { font-weight: 800; }
+.bld-group-chip i { font-style: normal; color: var(--text-2); font-weight: 600; }
+.bld-group-chip em { font-style: normal; color: var(--muted); font-weight: 700; font-size: 11.5px; }
+.bld-group-chip.existing { background: var(--green-soft); border-color: #bfe3d1; color: var(--green); }
+
+.bld-addr { display: inline-block; margin-left: 6px; font-size: 12px; color: var(--muted); font-weight: 600; }
+.btab .btab-addr { font-style: normal; font-weight: 600; font-size: 11.5px; color: var(--muted); margin-left: 3px; }
+.btab.active .btab-addr { color: #a9c0e8; }
+.bld-cell-name { display: block; font-weight: 800; color: var(--navy); }
+.bld-cell-addr { display: block; font-size: 11.5px; color: var(--muted); font-weight: 600; white-space: nowrap; }
 
 /* ---------- OCR 영수증·종이고지서 인식 모달 ---------- */
 .modal.ocr-modal { max-width: 1060px; }

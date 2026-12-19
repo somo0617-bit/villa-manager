@@ -364,6 +364,10 @@ begin
   end if;
 end $$;
 
+-- ---------- 0-1. buildings 확장 (v4 — 건물 주소: 주소·건물명별 자동 분류) ----------
+-- v2에서 만든 buildings 테이블에는 이미 address 컬럼이 있지만, 기존 설치에도 안전하게 보강합니다.
+alter table public.buildings add column if not exists address text not null default '';
+
 -- ---------- 1. super_admins ----------
 create table if not exists public.super_admins (
   user_id uuid primary key references auth.users(id) on delete cascade,

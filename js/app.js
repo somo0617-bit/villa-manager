@@ -64,6 +64,7 @@
 
   const FIELD_LIST = [
     { key: 'building', label: '건물명' },
+    { key: 'address', label: '주소 (건물 주소)' },
     { key: 'room', label: '호수' },
     { key: 'name', label: '세입자명' },
     { key: 'phone', label: '연락처' },
@@ -80,6 +81,7 @@
 
   const FIELD_SYNONYMS = {
     building: ['건물명', '건물', '주택명', '빌라명', '건물이름', '주택', '빌딩', '다가구명', '아파트명', '빌라', '건물명칭', '주택이름', '동', '동명', '건물동'],
+    address: ['주소', '소재지', '건물주소', '도로명', '지번', 'address', 'addr', '건물주소지', '소재지주소', '주소지', '도로명주소', '지번주소', '건물소재지', '건물위치'],
     room: ['호수', '호실', '호', '방번호', '세대', '룸', '호수번호', '세대호수'],
     name: ['세입자', '성명', '임차인', '이름', '세입자명', '임차인명', '입주자', '입주자명', '계약자', '계약자명', '세입자성명'],
     phone: ['연락처', '전화번호', '휴대폰', '휴대전화', '전화', '휴대폰번호', '핸드폰', '폰번호', '연락처번호', '휴대전화번호'],
@@ -347,6 +349,37 @@
      ============================================================ */
   function buildingById(id) { return state.buildings.find(function (b) { return b.id === id; }) || null; }
   function buildingName(id) { const b = buildingById(id); return b ? b.name : '이름 없는 건물'; }
+  function buildingAddress(id) { const b = buildingById(id); return b ? (b.address || '') : ''; }
+  function buildingLabel(id) { const b = buildingById(id); return b ? (b.name + (b.address && normBldKey(b.address) !== normBldKey(b.name) ? ' · ' + b.address : '')) : '이름 없는 건물'; }
+  function buildingAddrText(b) { return (b && b.address && normBldKey(b.address) !== normBldKey(b.name)) ? b.address : ''; }
+  function buildingCellHtml(id) {
+    const b = buildingById(id);
+    if (!b) return '이름 없는 건물';
+    const at = buildingAddrText(b);
+    return '<b class="bld-cell-name">' + esc(b.name) + '</b>' + (at ? '<span class="bld-cell-addr">' + esc(at) + '</span>' : '');
+  }
+  // 건물 식별 키(건물명·주소) 비교용 — 공백·괄호·구분자를 무시
+  function normBldKey(s) { return String(s == null ? '' : s).toLowerCase().replace(/\s+/g, '').replace(/[()\[\]{},·・\/]/g, ''); }
+  /* 주소·건물명별 건물 찾기 (자동 그룹핑)
+     · 건물명+주소 모두 → (건물명+주소)가 같은 기존 건물 (같은 이름이라도 주소가 다르면 다른 건물)
+     · 건물명만 → 같은 이름의 건물(주소 없는 기존 건물 우선)
+     · 주소만 → 같은 주소의 건물 (또는 주소가 건물명으로 채워진 건물) */
+  function findBuildingForImport(name, address) {
+    const nk = normBldKey(name), ak = normBldKey(address);
+    if (!nk && !ak) return null;
+    if (nk && ak) {
+      return state.buildings.find(function (b) { return normBldKey(b.name) === nk && normBldKey(b.address) === ak; }) || null;
+    }
+    if (nk) {
+      const same = state.buildings.filter(function (b) { return normBldKey(b.name) === nk; });
+      if (!same.length) return null;
+      const noAddr = same.find(function (b) { return !normBldKey(b.address); });
+      return noAddr || same[0];
+    }
+    const byAddr = state.buildings.find(function (b) { return normBldKey(b.address) === ak; });
+    if (byAddr) return byAddr;
+    return state.buildings.find(function (b) { return normBldKey(b.name) === ak; }) || null;
+  }
   function billKey(ym, tid) { return ym + '|' + tid; }
   function getBill(ym, tid) { return state.bills[billKey(ym, tid)] || null; }
   function activeTenants() { return state.tenants.filter(function (t) { return t.status !== '퇴실'; }); }
@@ -810,7 +843,9 @@
     tenantShowMoved: false,
     billYm: currentYm(),
     billBuilding: 'all',
-    excelTab: 'tenants'
+    excelTab: 'tenants',
+    excelImportSrc: 'file',
+    excelPasteText: ''
   };
 
   let libsReady = false;
@@ -1879,7 +1914,7 @@
             '<button class="btn sm" data-action="goto-tab" data-tab="billing">정산 화면 열기 →</button></div>' +
           (buildingRows.length ? buildingRows.map(function (r) {
             return '<div class="bld-stat">' +
-              '<div class="bld-stat-top"><div><b>' + esc(r.b.name) + '</b><span class="muted small"> · ' + r.cnt + '세대</span></div>' +
+              '<div class="bld-stat-top"><div><b>' + esc(r.b.name) + '</b>' + (buildingAddrText(r.b) ? '<span class="bld-addr">' + esc(buildingAddrText(r.b)) + '</span>' : '') + '<span class="muted small"> · ' + r.cnt + '세대</span></div>' +
                 '<div class="bld-stat-amt"><b>' + won(r.pd) + '원</b> / ' + won(r.bl) + '원 <span class="rate-chip ' + (r.rate >= 90 ? 'good' : r.rate >= 70 ? 'mid' : 'low') + '">' + r.rate + '%</span></div></div>' +
               '<div class="progress ' + (r.rate >= 90 ? 'green' : '') + '"><i style="width:' + Math.min(100, r.rate) + '%"></i></div>' +
               '<div class="bld-stat-sub"><span>미납 ' + r.up + '세대</span><button class="link-btn" data-action="goto-billing" data-building="' + r.b.id + '">정산하기 →</button></div>' +
@@ -1938,7 +1973,8 @@
     const tabs = ['<button class="btab ' + (ui.tenantBuilding === 'all' ? 'active' : '') + '" data-action="filter-building" data-building="all">전체 <span>' + state.tenants.length + '</span></button>']
       .concat(state.buildings.map(function (b) {
         const cnt = state.tenants.filter(function (t) { return t.buildingId === b.id; }).length;
-        return '<button class="btab ' + (ui.tenantBuilding === b.id ? 'active' : '') + '" data-action="filter-building" data-building="' + b.id + '">' + esc(b.name) + ' <span>' + cnt + '</span></button>';
+        const at = buildingAddrText(b);
+        return '<button class="btab ' + (ui.tenantBuilding === b.id ? 'active' : '') + '" data-action="filter-building" data-building="' + b.id + '" title="' + esc(b.name + (at ? ' · ' + at : '')) + '">' + esc(b.name) + (at ? ' <em class="btab-addr">' + esc(at) + '</em>' : '') + ' <span>' + cnt + '</span></button>';
       }))
       .concat(['<button class="btab add" data-action="manage-buildings">＋ 건물 관리</button>'])
       .join('');
@@ -1979,7 +2015,7 @@
     const q = String(ui.tenantSearch || '').trim().toLowerCase();
     if (q) {
       list = list.filter(function (t) {
-        return [t.room, t.name, t.phone, buildingName(t.buildingId)].some(function (v) {
+        return [t.room, t.name, t.phone, buildingName(t.buildingId), buildingAddress(t.buildingId)].some(function (v) {
           return String(v || '').toLowerCase().indexOf(q) >= 0;
         });
       });
@@ -1993,7 +2029,7 @@
     const rows = list.map(function (t) {
       const moved = t.status === '퇴실';
       return '<tr class="' + (moved ? 'muted-row' : '') + '" data-tenant-row="' + t.id + '">' +
-        '<td>' + esc(buildingName(t.buildingId)) + '</td>' +
+        '<td class="bld-cell">' + buildingCellHtml(t.buildingId) + '</td>' +
         '<td class="room-no">' + esc(t.room) + '호</td>' +
         '<td><b>' + esc(t.name) + '</b>' + (moved ? ' <span class="badge gray">퇴실</span>' : '') + '</td>' +
         '<td>' + esc(t.phone || '-') + '</td>' +
@@ -2029,7 +2065,7 @@
       return;
     }
     const bOpts = state.buildings.map(function (b) {
-      return '<option value="' + b.id + '"' + (t && t.buildingId === b.id ? ' selected' : '') + '>' + esc(b.name) + '</option>';
+      return '<option value="' + b.id + '"' + (t && t.buildingId === b.id ? ' selected' : '') + '>' + esc(buildingLabel(b.id)) + '</option>';
     }).join('');
     const wrap = openModal({
       title: t ? '세입자 정보 수정' : '세입자 추가',
@@ -2140,7 +2176,7 @@
     const wrap = openModal({
       title: '건물 관리',
       size: 'md',
-      bodyHtml: '<p class="sub" style="margin-bottom:12px">건물 이름을 바꾸거나 새 건물을 추가합니다. 세입자가 있는 건물은 삭제할 수 없습니다.</p>' +
+      bodyHtml: '<p class="sub" style="margin-bottom:12px">건물 이름과 주소를 바꾸거나 새 건물을 추가합니다. 같은 이름이라도 주소가 다르면 다른 건물로 구분됩니다. 세입자가 있는 건물은 삭제할 수 없습니다.</p>' +
         '<div id="bldList"></div>' +
         '<div class="new-bld"><h4>새 건물 추가</h4>' +
           '<div class="new-bld-row">' +
@@ -2176,6 +2212,8 @@
         if (!name) { showToast('건물명을 입력해 주세요.', 'error'); return; }
         const b = buildingById(saveBtn.dataset.bldSave);
         if (!b) return;
+        const dupB = state.buildings.some(function (x) { return x.id !== b.id && normBldKey(x.name) === normBldKey(name) && normBldKey(x.address) === normBldKey(addr); });
+        if (dupB) { showToast('같은 이름·주소의 건물이 이미 있습니다. 주소를 다르게 입력해 주세요.', 'error'); return; }
         b.name = name; b.address = addr;
         save(); render();
         showToast('건물 정보를 저장했습니다.', 'success');
@@ -2203,7 +2241,7 @@
       const name = nameEl.value.trim();
       const addr = addrEl.value.trim();
       if (!name) { showToast('건물명을 입력해 주세요.', 'error'); return; }
-      if (state.buildings.some(function (b) { return b.name === name; })) { showToast('같은 이름의 건물이 이미 있습니다.', 'error'); return; }
+      if (state.buildings.some(function (b) { return normBldKey(b.name) === normBldKey(name) && normBldKey(b.address) === normBldKey(addr); })) { showToast('같은 이름·주소의 건물이 이미 있습니다. 주소를 다르게 입력해 주세요.', 'error'); return; }
       state.buildings.push({ id: uid('b'), name: name, address: addr });
       nameEl.value = ''; addrEl.value = '';
       save(); renderList(); render();
@@ -2244,7 +2282,7 @@
 
     const bOpts = ['<option value="all"' + (bid === 'all' ? ' selected' : '') + '>전체 건물</option>']
       .concat(state.buildings.map(function (b) {
-        return '<option value="' + b.id + '"' + (bid === b.id ? ' selected' : '') + '>' + esc(b.name) + '</option>';
+        return '<option value="' + b.id + '"' + (bid === b.id ? ' selected' : '') + '>' + esc(buildingLabel(b.id)) + '</option>';
       })).join('');
 
     let allocHtml = '';
@@ -2266,7 +2304,7 @@
         '<div class="card-head">' +
           '<div><h3>공용 항목 1/N 균등 배분</h3>' +
           '<p class="sub">건물 전체 공용요금 총액을 <b>입주 ' + targets.length + '세대</b>에 똑같이 나눠 각 호실에 반영합니다. 비워 둔 항목은 기존 값을 그대로 유지합니다.</p></div>' +
-          '<span class="pill blue">' + esc(buildingName(bid)) + ' · ' + targets.length + '세대</span>' +
+          '<span class="pill blue">' + esc(buildingLabel(bid)) + ' · ' + targets.length + '세대</span>' +
         '</div>' +
         '<div class="alloc-grid">' +
           '<div class="alloc-field"><label>공용 수도료 총액</label>' +
@@ -2313,7 +2351,7 @@
         const moved = t.status === '퇴실';
         const st = (b.status === 'paid' || b.status === 'partial') ? b.status : 'unpaid';
         return '<tr data-tid="' + t.id + '" class="' + (moved ? 'muted-row' : '') + '">' +
-          (showBld ? '<td>' + esc(buildingName(t.buildingId)) + '</td>' : '') +
+          (showBld ? '<td class="bld-cell">' + buildingCellHtml(t.buildingId) + '</td>' : '') +
           '<td class="room-no">' + esc(t.room) + '호</td>' +
           '<td><b>' + esc(t.name) + '</b>' + (moved ? ' <span class="badge gray">퇴실</span>' : '') + '</td>' +
           ITEMS.map(function (it) {
@@ -2726,6 +2764,7 @@
     const view = document.getElementById('view');
     if (ui.excelTab !== 'bills') ui.excelTab = 'tenants';
     const isBills = ui.excelTab === 'bills';
+    const srcPaste = !isBills && ui.excelImportSrc === 'paste';
 
     const tabsHtml = '<div class="xtabs" role="tablist" aria-label="엑셀 가져오기 종류">' +
       '<button type="button" class="xtab' + (!isBills ? ' active' : '') + '" data-action="excel-tab" data-xtab="tenants"><span class="xtab-no">1</span> 세입자 목록 가져오기</button>' +
@@ -2737,13 +2776,28 @@
       gridHtml = '' +
         '<div class="excel-grid">' +
           '<div class="card">' +
-            '<div class="card-head"><div><h3>① 기존 세입자 리스트 가져오기</h3><p class="sub">한국어 헤더를 자동으로 인식해 열을 매칭합니다. <b>여러 파일을 한 번에</b> 올리거나 한 파일의 <b>모든 시트</b>를 자동으로 순회해 합칩니다. 매핑은 다음 단계에서 수정할 수 있어요.</p></div></div>' +
-            '<div id="importDrop" class="dropzone">' +
-              '<div class="dz-icon">📥</div>' +
-              '<b>엑셀 파일을 여기로 끌어다 놓으세요 (여러 파일 동시 선택 가능)</b>' +
-              '<span>.xlsx · .xls · .csv 지원 · 모든 시트를 자동으로 순회해 병합합니다</span>' +
-              '<label class="btn primary">파일 선택<input type="file" id="importFile" accept=".xlsx,.xls,.csv" multiple hidden></label>' +
+            '<div class="card-head"><div><h3>① 기존 세입자 리스트 가져오기</h3><p class="sub">엑셀 파일을 올리거나, 기존 주택관리 프로그램·웹 표·엑셀에서 마우스로 드래그해 복사(Ctrl+C)한 표를 붙여넣기(Ctrl+V)해 이관합니다. <b>여러 파일·모든 시트</b>를 한 번에 합치고, <b>주소·건물명</b> 열을 기준으로 건물을 자동 분류합니다. 매핑은 다음 단계에서 수정할 수 있어요.</p></div></div>' +
+            '<div class="import-src-switch" role="tablist" aria-label="가져오기 방법">' +
+              '<button type="button" class="isrc-btn' + (!srcPaste ? ' active' : '') + '" data-action="import-src" data-src="file">📁 파일 업로드</button>' +
+              '<button type="button" class="isrc-btn' + (srcPaste ? ' active' : '') + '" data-action="import-src" data-src="paste">📋 표 긁어서 붙여넣기 (Ctrl+C → Ctrl+V)</button>' +
             '</div>' +
+            (!srcPaste ? (
+              '<div id="importDrop" class="dropzone">' +
+                '<div class="dz-icon">📥</div>' +
+                '<b>엑셀 파일을 여기로 끌어다 놓으세요 (여러 파일 동시 선택 가능)</b>' +
+                '<span>.xlsx · .xls · .csv 지원 · 모든 시트를 자동으로 순회해 병합합니다</span>' +
+                '<label class="btn primary">파일 선택<input type="file" id="importFile" accept=".xlsx,.xls,.csv" multiple hidden></label>' +
+              '</div>'
+            ) : (
+              '<div id="importPastePane" class="paste-pane">' +
+                '<textarea id="importPasteText" class="paste-area" rows="7" spellcheck="false" placeholder="기존 주택관리 프로그램 · 웹 브라우저 표 · 엑셀에서 마우스로 드래그해 Ctrl+C 한 뒤, 여기를 클릭하고 Ctrl+V 하세요.&#10;예) 건물명\t주소\t호수\t세입자명\t연락처&#10;     행복빌\t대전 서구 샘플로 11\t101\t김가상\t010-0000-1001&#10;헤더(제목 줄)가 없어도 내용을 보고 열을 자동으로 추정합니다.">' + esc(ui.excelPasteText || '') + '</textarea>' +
+                '<div class="paste-actions">' +
+                  '<button type="button" class="btn primary" data-action="paste-parse">🔍 표 인식하기</button>' +
+                  '<button type="button" class="btn ghost" data-action="paste-clear">지우기</button>' +
+                  '<span class="paste-hint">탭(TSV) · 쉼표(CSV) · 파이프(|) · 2칸 이상 공백 모두 인식 · 붙여넣기(Ctrl+V) 하면 바로 인식됩니다</span>' +
+                '</div>' +
+              '</div>'
+            )) +
             '<div id="importPanel"></div>' +
           '</div>' +
           '<div class="stack">' +
@@ -2814,21 +2868,36 @@
     if (!isBills) {
       const drop = view.querySelector('#importDrop');
       const fileInput = view.querySelector('#importFile');
-      fileInput.addEventListener('change', function () {
-        if (fileInput.files && fileInput.files.length) handleImportFiles(Array.prototype.slice.call(fileInput.files));
-        fileInput.value = '';
-      });
-      ['dragenter', 'dragover'].forEach(function (ev) {
-        drop.addEventListener(ev, function (e) { e.preventDefault(); e.stopPropagation(); drop.classList.add('dragging'); });
-      });
-      ['dragleave', 'dragend'].forEach(function (ev) {
-        drop.addEventListener(ev, function (e) { e.preventDefault(); e.stopPropagation(); drop.classList.remove('dragging'); });
-      });
-      drop.addEventListener('drop', function (e) {
-        e.preventDefault(); e.stopPropagation(); drop.classList.remove('dragging');
-        const fs = e.dataTransfer && e.dataTransfer.files ? Array.prototype.slice.call(e.dataTransfer.files) : [];
-        if (fs.length) handleImportFiles(fs);
-      });
+      if (fileInput) {
+        fileInput.addEventListener('change', function () {
+          if (fileInput.files && fileInput.files.length) handleImportFiles(Array.prototype.slice.call(fileInput.files));
+          fileInput.value = '';
+        });
+      }
+      if (drop) {
+        ['dragenter', 'dragover'].forEach(function (ev) {
+          drop.addEventListener(ev, function (e) { e.preventDefault(); e.stopPropagation(); drop.classList.add('dragging'); });
+        });
+        ['dragleave', 'dragend'].forEach(function (ev) {
+          drop.addEventListener(ev, function (e) { e.preventDefault(); e.stopPropagation(); drop.classList.remove('dragging'); });
+        });
+        drop.addEventListener('drop', function (e) {
+          e.preventDefault(); e.stopPropagation(); drop.classList.remove('dragging');
+          const fs = e.dataTransfer && e.dataTransfer.files ? Array.prototype.slice.call(e.dataTransfer.files) : [];
+          if (fs.length) handleImportFiles(fs);
+        });
+      }
+      const pasteArea = view.querySelector('#importPasteText');
+      if (pasteArea) {
+        pasteArea.addEventListener('input', function () { ui.excelPasteText = pasteArea.value; });
+        pasteArea.addEventListener('paste', function () {
+          // 붙여넣기(Ctrl+V) 즉시 인식
+          setTimeout(function () {
+            ui.excelPasteText = pasteArea.value;
+            if (String(ui.excelPasteText || '').trim()) parsePastedImport();
+          }, 80);
+        });
+      }
       renderImportPanel();
     } else {
       const billDrop = view.querySelector('#billImportDrop');
@@ -2883,9 +2952,239 @@
     sh.dataRowCount = count;
     if (!count) { sh.reason = '데이터 행 없음'; return sh; }
     sh.included = true;
-    if (!det.hit.building && !sh.defaultBuilding) sh.warn = '건물명 열·기본값 없음 → 매핑 화면에서 입력';
+    if (!det.hit.building && !det.hit.address && !sh.defaultBuilding) sh.warn = '건물명·주소 열·기본값 없음 → 매핑 화면에서 입력';
+    else if (!det.hit.building && det.hit.address) sh.warn = '주소 열 인식 → 주소로 건물 자동 분류';
     else if (!det.hit.building && sh.defaultBuilding) sh.warn = '시트명 → 건물명 자동';
     return sh;
+  }
+
+  /* ============================================================
+     11-A-2. 표 긁어서 붙여넣기 (Ctrl+C → Ctrl+V 텍스트 → 세입자 이관)
+     ============================================================ */
+  // 구분자(탭·쉼표·파이프) DSV 파서 — 큰따옴표로 감싼 칸(줄바꿈 포함)도 처리
+  function parseDelimitedDSV(text, delim) {
+    const rows = [];
+    let row = [], cell = '', inQ = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (inQ) {
+        if (ch === '"') {
+          if (text[i + 1] === '"') { cell += '"'; i++; }
+          else inQ = false;
+        } else cell += ch;
+      } else if (ch === '"' && cell.trim() === '') {
+        inQ = true; cell = '';
+      } else if (ch === delim) {
+        row.push(cell); cell = '';
+      } else if (ch === '\n' || ch === '\r') {
+        if (ch === '\r' && text[i + 1] === '\n') i++;
+        row.push(cell); rows.push(row); row = []; cell = '';
+      } else cell += ch;
+    }
+    if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
+    return rows.map(function (r) { return r.map(function (c) { return String(c).trim(); }); });
+  }
+
+  function cleanPastedRows(rows) {
+    const out = [];
+    (rows || []).forEach(function (r) {
+      if (!r) return;
+      const cells = r.map(function (c) { return String(c == null ? '' : c).replace(/\u00a0/g, ' ').trim(); });
+      while (cells.length > 1 && cells[cells.length - 1] === '') cells.pop();
+      if (cells.some(function (c) { return c !== ''; })) out.push(cells);
+    });
+    return out;
+  }
+
+  function scorePastedDelimiter(text, delim, isSpace) {
+    let rows;
+    if (isSpace) {
+      rows = text.split(/\r?\n|\r/).map(function (l) { return l.trim() ? l.trim().split(/\s{2,}/) : []; });
+    } else {
+      rows = parseDelimitedDSV(text, delim);
+    }
+    rows = cleanPastedRows(rows);
+    if (!rows.length) return { score: 0, cols: 0, rows: [] };
+    const counts = {};
+    rows.forEach(function (r) { counts[r.length] = (counts[r.length] || 0) + 1; });
+    let modeCols = 0, modeCount = 0;
+    Object.keys(counts).forEach(function (k) {
+      const n = Number(k);
+      if (n >= 2 && counts[k] > modeCount) { modeCols = n; modeCount = counts[k]; }
+    });
+    if (modeCols < 2) return { score: 0, cols: 0, rows: rows };
+    return { score: modeCount, cols: modeCols, rows: rows };
+  }
+
+  // 클립보드 표 텍스트 → 2차원 배열 (탭 TSV · 파이프 | · 쉼표 CSV · 2칸 이상 공백 자동 감지)
+  function parsePastedTableText(text) {
+    const src = String(text == null ? '' : text).replace(/^\uFEFF/, '').replace(/\u00a0/g, ' ');
+    const cands = [
+      { delim: '\t', label: '탭(TSV)' },
+      { delim: '|', label: '파이프(|)' },
+      { delim: ',', label: '쉼표(CSV)' },
+      { delim: null, isSpace: true, label: '공백' }
+    ];
+    let best = null;
+    cands.forEach(function (c) {
+      const r = scorePastedDelimiter(src, c.delim, c.isSpace);
+      if (r.score > 0 && (!best || r.score > best.score)) best = { score: r.score, rows: r.rows, label: c.label };
+    });
+    let aoa;
+    if (best) aoa = cleanPastedRows(best.rows);
+    else {
+      aoa = cleanPastedRows(src.split(/\r?\n|\r/).map(function (l) { return [l]; }));
+      best = { label: '구분자 없음' };
+    }
+    let maxCols = 0;
+    aoa.forEach(function (r) { if (r.length > maxCols) maxCols = r.length; });
+    return { aoa: aoa, delimiterLabel: best.label, maxCols: maxCols };
+  }
+
+  // 헤더가 없는 표: 데이터 내용만 보고 열(A, B, C...)의 의미를 자동 추정 (매핑 드롭다운에서 언제든 수정)
+  function guessMappingFromData(aoa, startRow, colCount) {
+    const map = [];
+    for (let i = 0; i < colCount; i++) map.push('');
+    const rows = aoa.slice(startRow).filter(function (r) {
+      return r && r.some(function (c) { return strVal(c) !== ''; });
+    }).slice(0, 40);
+    if (!rows.length) return map;
+
+    const used = {};
+    const assign = function (col, key) {
+      if (col == null || col < 0 || map[col] || used[key]) return false;
+      map[col] = key; used[key] = true; return true;
+    };
+
+    const stats = [];
+    for (let c = 0; c < colCount; c++) {
+      const vals = rows.map(function (r) { return strVal(r[c]); }).filter(function (v) { return v !== ''; });
+      const n = vals.length || 1;
+      const ratio = function (re) { return vals.filter(function (v) { return re.test(v); }).length / n; };
+      const nums = vals.map(function (v) { return Number(String(v).replace(/[^\d.\-]/g, '')); }).filter(function (x) { return String(x) !== '' && isFinite(x); });
+      stats.push({
+        n: vals.length,
+        phone: ratio(/^0\d{1,2}[-.\s]?\d{3,4}[-.\s]?\d{4}$/),
+        date: ratio(/^(19|20)\d{2}[-\/.]\d{1,2}[-\/.]\d{1,2}$|^(19|20)\d{2}년\s*\d{1,2}월\s*\d{1,2}일$/),
+        status: ratio(/^(입주|퇴실|거주|재실|공실|이사|계약중|만료|해지|재계약)$/),
+        room: ratio(/^[A-Za-z가-힣]{0,2}\s?\d{1,4}\s?(호|동|층)?$/),
+        money: ratio(/^[-+]?[\d,]+(\.\d+)?\s*원?$/),
+        address: ratio(/(특별시|광역시|특별자치시|도)\s+\S*(시|군|구)|(로|길|번길|대로)\s*\d+|번지|\d+-\d+|\S+(읍|면|동)\s*\d/),
+        building: ratio(/(빌라|빌리지|빌|하우스|아파트|맨션|타운|오피스텔|빌딩|파크|캐슬|하임|팰리스|자이|래미안|힐스|포레|루체|센트럴|스카이|코아|마을|홈스|스위트|가든|더샵|아이파크|위브|시티|밸리|고시원|원룸|투룸)(\s*\d+)?$|^\d+\s?동$/),
+        nameLike: ratio(/^[가-힣]{2,4}$/),
+        text: ratio(/[가-힣A-Za-z]/),
+        avg: nums.length ? nums.reduce(function (s, x) { return s + x; }, 0) / nums.length : 0
+      });
+    }
+    const bestCol = function (metric, min) {
+      let bc = -1, bv = min == null ? 0 : min;
+      for (let c = 0; c < colCount; c++) {
+        if (map[c]) continue;
+        if (stats[c][metric] > bv) { bv = stats[c][metric]; bc = c; }
+      }
+      return bc;
+    };
+
+    // 1) 연락처
+    assign(bestCol('phone', 0.6), 'phone');
+    // 2) 날짜 → 계약시작일, 계약종료일 (열 순서대로)
+    const dateCols = [];
+    for (let c = 0; c < colCount; c++) if (!map[c] && stats[c].date >= 0.6) dateCols.push(c);
+    if (dateCols.length) assign(dateCols[0], 'leaseStart');
+    if (dateCols.length > 1) assign(dateCols[1], 'leaseEnd');
+    // 3) 상태
+    assign(bestCol('status', 0.6), 'status');
+    // 4) 주소(도로명·지번 형태) — 건물명보다 먼저
+    assign(bestCol('address', 0.5), 'address');
+    // 5) 건물명 (빌라·아파트 등 이름 형태 또는 101동)
+    assign(bestCol('building', 0.4), 'building');
+    // 6) 호수 (짧은 숫자 · 101호 형태)
+    const roomCols = [];
+    for (let c = 0; c < colCount; c++) if (!map[c] && stats[c].room >= 0.6 && !(stats[c].money >= 0.6 && stats[c].avg >= 10000)) roomCols.push(c);
+    if (roomCols.length) {
+      roomCols.sort(function (a, b) { return stats[a].avg - stats[b].avg; });
+      assign(roomCols[0], 'room');
+    }
+    // 7) 금액 열 → 보증금 → 월세 → 기본관리비 (평균 금액이 큰 순서)
+    const moneyCols = [];
+    for (let c = 0; c < colCount; c++) if (!map[c] && stats[c].money >= 0.7 && stats[c].avg >= 1000) moneyCols.push(c);
+    moneyCols.sort(function (a, b) { return stats[b].avg - stats[a].avg; });
+    if (moneyCols.length) assign(moneyCols[0], 'deposit');
+    if (moneyCols.length > 1) assign(moneyCols[1], 'rent');
+    if (moneyCols.length > 2) assign(moneyCols[2], 'baseFee');
+    // 8) 세입자명 (2~4자 한글 이름)
+    assign(bestCol('nameLike', 0.5), 'name');
+    if (!used.name) assign(bestCol('text', 0.5), 'name');
+    return map;
+  }
+
+  // 붙여넣은 표 텍스트를 기존 엑셀 시트와 같은 구조(sh)로 분석 — 이후 매핑·미리보기·등록 파이프라인을 그대로 재사용
+  function analyzePastedText(text) {
+    const parsed = parsePastedTableText(text);
+    const aoa = parsed.aoa;
+    const maxCols = parsed.maxCols;
+    const sh = {
+      id: 'ts' + (++_sheetSeq),
+      fileName: '붙여넣은 표',
+      sheetName: parsed.delimiterLabel + ' 구분',
+      label: '붙여넣은 표 · ' + parsed.delimiterLabel + ' 구분 · ' + maxCols + '열 ' + aoa.length + '행',
+      aoa: aoa,
+      headerRowIdx: 0,
+      headers: [],
+      mapping: [],
+      defaultBuilding: '',
+      included: false,
+      reason: '',
+      warn: '',
+      dataRowCount: 0,
+      headerless: false,
+      pasted: true
+    };
+    if (!aoa.length) { sh.reason = '붙여넣은 내용이 없습니다'; return sh; }
+    if (maxCols < 2) { sh.reason = '열을 구분하지 못했습니다 (탭 · 쉼표 · 파이프 · 2칸 이상 공백으로 구분된 표를 붙여넣어 주세요)'; return sh; }
+    const det = detectHeaderRow(aoa, maxCols, 'tenant');
+    if (det) {
+      sh.headerRowIdx = det.rowIdx;
+      sh.headers = det.headers;
+      sh.mapping = det.mapping;
+      if (looksLikeBillSheet(sh.headers)) { sh.reason = '관리비 내역 표로 판단되어 제외'; return sh; }
+    } else {
+      // 헤더 없이 데이터만 긁어온 경우 — 첫 행부터 데이터로 보고 내용으로 열 자동 추정
+      sh.headerless = true;
+      sh.headerRowIdx = -1;
+      sh.headers = buildHeadersFromRow(null, maxCols);
+      sh.mapping = guessMappingFromData(aoa, 0, maxCols);
+      sh.warn = '헤더 없음 · 내용으로 열 자동 추정 → 매핑에서 수정';
+    }
+    const count = countDataRows(aoa, sh.headerRowIdx);
+    sh.dataRowCount = count;
+    if (!count) { sh.reason = '데이터 행 없음'; return sh; }
+    sh.included = true;
+    const hit = {};
+    sh.mapping.forEach(function (f) { if (f) hit[f] = true; });
+    if (!hit.building && !hit.address && !sh.defaultBuilding) {
+      sh.warn = (sh.warn ? sh.warn + ' · ' : '') + '건물명/주소 열 없음 → 매핑에서 입력';
+    }
+    return sh;
+  }
+
+  // 붙여넣기 칸의 텍스트를 읽어 importState(시트 1개)로 연결
+  function parsePastedImport() {
+    const ta = document.getElementById('importPasteText');
+    const txt = ta ? ta.value : (ui.excelPasteText || '');
+    ui.excelPasteText = txt;
+    if (!String(txt || '').trim()) {
+      showToast('붙여넣은 내용이 없습니다. 엑셀·표에서 복사(Ctrl+C)한 내용을 붙여넣어(Ctrl+V) 주세요.', 'error');
+      return;
+    }
+    const sh = analyzePastedText(txt);
+    importState = { files: ['붙여넣은 표'], sheets: [sh], activeId: sh.id, mode: 'append', source: 'paste' };
+    renderImportPanel();
+    if (sh.included) {
+      showToast('붙여넣은 표 인식 완료 · ' + sh.dataRowCount + '건' + (sh.headerless ? ' (헤더 없음 — 내용으로 열 자동 추정)' : ''), 'success');
+    } else {
+      showToast('표를 인식하지 못했습니다: ' + (sh.reason || '내용을 확인해 주세요'), 'error');
+    }
   }
 
   async function handleImportFiles(fileList) {
@@ -2961,19 +3260,23 @@
         if (syns.indexOf(norm[i]) >= 0) { map[i] = f.key; used[f.key] = true; break; }
       }
     });
-    // 2차: 포함 관계 (긴 동의어 우선)
+    // 2차: 포함 관계 — 모든 필드의 동의어를 긴 것부터 비교
+    //      (예: '건물주소'가 '건물'보다 먼저 검사되어 주소로 매핑됨)
+    const pairs = [];
     FIELD_LIST.forEach(function (f) {
-      if (used[f.key]) return;
-      const syns = (FIELD_SYNONYMS[f.key] || []).map(normHdr).sort(function (a, b) { return b.length - a.length; });
-      for (let i = 0; i < norm.length; i++) {
-        if (map[i] || !norm[i]) continue;
-        for (let j = 0; j < syns.length; j++) {
-          const syn = syns[j];
-          if (syn.length >= 2 && norm[i].indexOf(syn) >= 0) { map[i] = f.key; used[f.key] = true; break; }
-        }
-        if (map[i]) break;
-      }
+      (FIELD_SYNONYMS[f.key] || []).forEach(function (s) {
+        const ns = normHdr(s);
+        if (ns.length >= 2) pairs.push({ syn: ns, key: f.key });
+      });
     });
+    pairs.sort(function (a, b) { return b.syn.length - a.syn.length; });
+    for (let i = 0; i < norm.length; i++) {
+      if (map[i] || !norm[i]) continue;
+      for (let j = 0; j < pairs.length; j++) {
+        if (used[pairs[j].key]) continue;
+        if (norm[i].indexOf(pairs[j].syn) >= 0) { map[i] = pairs[j].key; used[pairs[j].key] = true; break; }
+      }
+    }
     return map;
   }
 
@@ -3037,7 +3340,7 @@
   function buildImportRows() {
     if (!importState || !importState.sheets) return [];
     const existingKeys = {};
-    state.tenants.forEach(function (t) { existingKeys[buildingName(t.buildingId) + '|' + t.room] = true; });
+    state.tenants.forEach(function (t) { existingKeys['id:' + t.buildingId + '|' + normalizeRoom(t.room)] = true; });
     const seen = {};
     const rows = [];
     importState.sheets.filter(function (s) { return s.included; }).forEach(function (sh) {
@@ -3052,9 +3355,22 @@
         if (isRepeatedHeaderRow(raw, sh.headers || [])) continue;
         const get = function (f) { return idxOf[f] != null ? raw[idxOf[f]] : ''; };
         const buildingCell = strVal(get('building'));
+        const addressCell = strVal(get('address'));
+        let bldName = buildingCell || defBuilding;
+        let buildingAuto = !buildingCell && !!defBuilding;
+        let nameFromAddress = false;
+        // 건물명이 비어 있고 주소만 있으면 주소를 건물명으로 자동 채움
+        if (!bldName && addressCell) { bldName = addressCell; nameFromAddress = true; }
+        // 주소·건물명 기준으로 기존 건물 탐색 (같은 이름 + 다른 주소 → 다른 건물)
+        const matched = (bldName || addressCell) ? findBuildingForImport(bldName, addressCell) : null;
+        const groupKey = matched ? ('id:' + matched.id) : ('new:' + normBldKey(bldName) + '|' + normBldKey(addressCell));
         const rec = {
-          building: buildingCell || defBuilding,
-          buildingAuto: !buildingCell && !!defBuilding,
+          building: bldName,
+          buildingAuto: buildingAuto,
+          nameFromAddress: nameFromAddress,
+          address: addressCell,
+          matchedBuildingId: matched ? matched.id : '',
+          groupKey: groupKey,
           room: normalizeRoom(get('room')),
           name: strVal(get('name')),
           phone: normalizePhone(get('phone')),
@@ -3070,12 +3386,12 @@
           dupFile: false,
           dupExisting: false
         };
-        if (!rec.building) rec.errors.push('건물명 누락');
+        if (!rec.building) rec.errors.push('건물명·주소 누락');
         if (!rec.room) rec.errors.push('호수 누락');
         if (!rec.name) rec.errors.push('세입자명 누락');
         if (rec.rawStatus && /공실|빈방|빈호실|비어/.test(rec.rawStatus)) rec.errors.push('공실 행 제외');
         if (rec.leaseStart && rec.leaseEnd && rec.leaseStart > rec.leaseEnd) rec.errors.push('종료일이 시작일보다 빠름');
-        const key = rec.building + '|' + rec.room;
+        const key = rec.groupKey + '|' + rec.room;
         if (rec.building && rec.room) {
           if (seen[key]) rec.dupFile = true;
           if (existingKeys[key]) rec.dupExisting = true;
@@ -3091,7 +3407,7 @@
     const panel = document.getElementById('importPanel');
     if (!panel) return;
     if (!importState) {
-      panel.innerHTML = '<div class="import-empty">아직 불러온 파일이 없습니다. 파일을 올리면 <b>모든 시트 자동 인식 → 열(컬럼) 매핑 → 미리보기·검증 → 일괄 등록</b> 순서로 진행됩니다. 여러 파일을 한 번에 올려도 시트별로 자동 병합됩니다. 표준 양식은 오른쪽 <b>② 샘플 엑셀</b>에서 받을 수 있어요.</div>';
+      panel.innerHTML = '<div class="import-empty">아직 불러온 파일이 없습니다. <b>파일 업로드</b> 또는 <b>표 금어서 붙여넣기</b>로 시작하면 <b>열(컴럼) 매핑 → 미리보기·검증 → 일괄 등록</b> 순서로 진행됩니다. 여러 파일을 한 번에 올려도 시트별로 자동 병합되고, 건물명·주소가 섞여 있어도 건물별로 자동 분류됩니다. 표준 양식은 오른쪽 <b>② 샘플 엑셀</b>에서 받을 수 있어요.</div>';
       return;
     }
     const sheets = importState.sheets || [];
@@ -3107,12 +3423,13 @@
       return true;
     });
 
+    const isPasteSrc = importState.source === 'paste';
     const fileNames = importState.files || [];
     const fileChip = '' +
       '<div class="file-chip">' +
-        '<span class="file-ico">📄</span>' +
-        '<div class="file-meta"><b>' + esc(fileNames.length > 2 ? (fileNames.slice(0, 2).join(', ') + ' 외 ' + (fileNames.length - 2) + '개') : fileNames.join(', ')) + '</b><span>' + esc(fileNames.join(' · ')) + '</span></div>' +
-        '<button type="button" class="btn sm ghost" data-action="clear-import">다른 파일</button>' +
+        '<span class="file-ico">' + (isPasteSrc ? '📋' : '📄') + '</span>' +
+        '<div class="file-meta"><b>' + esc(fileNames.length > 2 ? (fileNames.slice(0, 2).join(', ') + ' 외 ' + (fileNames.length - 2) + '개') : fileNames.join(', ')) + '</b><span>' + esc(isPasteSrc && sh ? sh.label : fileNames.join(' · ')) + '</span></div>' +
+        '<button type="button" class="btn sm ghost" data-action="clear-import">' + (isPasteSrc ? '다른 표 붙여넣기' : '다른 파일') + '</button>' +
       '</div>';
 
     const summary = multiSummaryHtml({ sheets: sheets, files: fileNames, activeId: sh ? sh.id : '', selectAction: 'import-select-sheet', badgeId: 'importSummaryBadge' });
@@ -3148,11 +3465,24 @@
 
     const mappedFields = {};
     mapping.forEach(function (f, i) { if (f && mappedFields[f] == null) mappedFields[f] = i; });
-    const missingReq = ['building', 'room', 'name'].filter(function (f) {
-      if (mappedFields[f] != null) return false;
-      if (f === 'building' && String(sh.defaultBuilding || '').trim()) return false;
-      return true;
+    const missingReq = [];
+    if (mappedFields.room == null) missingReq.push('room');
+    if (mappedFields.name == null) missingReq.push('name');
+    if (mappedFields.building == null && mappedFields.address == null && !String(sh.defaultBuilding || '').trim()) missingReq.push('building');
+    const missingReqLabel = function (f) { return f === 'building' ? '건물명(또는 주소)' : FIELD_LABEL[f]; };
+
+    // 주소·건물명별 자동 그룹핑 결과 (미리보기 상단 요약)
+    const groupList = [];
+    const groupMap = {};
+    parsed.forEach(function (r) {
+      if (!r.building) return;
+      const gk = r.groupKey;
+      if (!groupMap[gk]) { groupMap[gk] = { building: r.building, address: r.address, count: 0, matched: !!r.matchedBuildingId }; groupList.push(groupMap[gk]); }
+      groupMap[gk].count += 1;
     });
+    const groupHtml = groupList.length ? ('<div class="bld-group-wrap"><div class="bld-group-title">주소·건물명별 자동 분류 <b>' + groupList.length + '동</b></div><div class="bld-group-list">' + groupList.map(function (g) {
+      return '<span class="bld-group-chip ' + (g.matched ? 'existing' : 'new') + '"><b>' + esc(g.building) + '</b>' + (g.address ? '<i>' + esc(g.address) + '</i>' : '') + '<em>' + g.count + '건 · ' + (g.matched ? '기존 건물' : '새 건물') + '</em></span>';
+    }).join('') + '</div></div>') : '';
 
     const previewRows = parsed.slice(0, 40).map(function (r, i) {
       let tag, trClass = '';
@@ -3163,7 +3493,8 @@
       return '<tr class="' + trClass + '">' +
         '<td>' + (i + 1) + '</td>' +
         '<td>' + esc(r.sheetLabel || '-') + '</td>' +
-        '<td>' + esc(r.building || '-') + (r.buildingAuto ? '<span class="row-note">시트명 자동</span>' : '') + '</td>' +
+        '<td>' + esc(r.building || '-') + (r.nameFromAddress ? '<span class="row-note">주소 → 건물명 자동</span>' : r.buildingAuto ? '<span class="row-note">시트명 자동</span>' : '') + '</td>' +
+        '<td>' + (r.address ? esc(r.address) : '-') + ((r.building || r.address) ? (r.matchedBuildingId ? '<span class="row-note match">기존 건물에 연결</span>' : '<span class="row-note new">새 건물로 생성</span>') : '') + '</td>' +
         '<td>' + esc(r.room || '-') + '</td>' +
         '<td>' + esc(r.name || '-') + '</td>' +
         '<td>' + esc(r.phone || '-') + '</td>' +
@@ -3190,23 +3521,25 @@
       (sh.included ? ('' +
       '<div class="import-step">' +
         '<div class="step-head"><span class="step-no">2</span><h4>열(컬럼) 매핑</h4>' +
-          '<span class="small muted">' + esc(sh.label) + ' · 헤더 ' + (sh.headerRowIdx + 1) + '행 · ' + headers.length + '개 열</span></div>' +
+          '<span class="small muted">' + esc(sh.label) + ' · ' + (sh.headerless ? '헤더 없음(1행부터 데이터 · 내용으로 열 자동 추정)' : ('헤더 ' + (sh.headerRowIdx + 1) + '행')) + ' · ' + headers.length + '개 열</span></div>' +
         '<div class="map-list">' + mapRows + '</div>' +
         '<div class="default-map-row">' +
-          '<label for="importDefaultBuilding"><b>건물명 기본값 (스마트 보정)</b><span>건물명 열이 비었거나 열이 없을 때 이 값으로 채웁니다. 시트 이름이 건물명 형태(해오름빌 · 101동 등)면 자동으로 넣어 두었습니다.</span></label>' +
+          '<label for="importDefaultBuilding"><b>건물명 기본값 (스마트 보정)</b><span>건물명 열이 비었거나 열이 없을 때 이 값으로 채웁니다. 주소 열만 있으면 주소를 건물명으로 자동 채우고, 같은 이름이라도 주소가 다르면 다른 건물로 분류합니다.</span></label>' +
           '<input id="importDefaultBuilding" class="input" type="text" value="' + esc(sh.defaultBuilding || '') + '" placeholder="예: 해오름빌">' +
         '</div>' +
-        (missingReq.length ? '<div class="warn-box">필수 항목이 매핑되지 않았습니다: ' + missingReq.map(function (f) { return FIELD_LABEL[f]; }).join(', ') + '</div>' : '') +
+        (missingReq.length ? '<div class="warn-box">필수 항목이 매핑되지 않았습니다: ' + missingReq.map(missingReqLabel).join(', ') + '</div>' : '') +
       '</div>' +
       '<div class="import-step">' +
         '<div class="step-head"><span class="step-no">3</span><h4>미리보기 · 검증</h4>' +
           '<span class="small muted">전체 시트 병합 · 등록 가능 <b>' + importable.length + '건</b>' +
+          (groupList.length ? ' · 건물 ' + groupList.length + '동' : '') +
           (errRows.length ? ' · 오류 ' + errRows.length + '건' : '') +
           (dupExistingRows.length ? ' · 기존 중복 ' + dupExistingRows.length + '건' : '') +
           (dupFileRows.length ? ' · 파일 내 중복 ' + dupFileRows.length + '건' : '') + '</span></div>' +
+        groupHtml +
         '<div class="table-wrap preview-wrap"><table class="data-table preview-table">' +
-          '<thead><tr><th>#</th><th>출처 (파일 › 시트)</th><th>건물명</th><th>호수</th><th>세입자명</th><th>연락처</th><th class="num">보증금</th><th class="num">월세</th><th class="num">기본관리비</th><th>계약시작일</th><th>계약종료일</th><th>상태</th><th>검증</th></tr></thead>' +
-          '<tbody>' + (previewRows || '<tr><td colspan="13" class="muted" style="text-align:center;padding:18px">표시할 행이 없습니다.</td></tr>') + '</tbody>' +
+          '<thead><tr><th>#</th><th>출처 (파일 › 시트)</th><th>건물명</th><th>주소</th><th>호수</th><th>세입자명</th><th>연락처</th><th class="num">보증금</th><th class="num">월세</th><th class="num">기본관리비</th><th>계약시작일</th><th>계약종료일</th><th>상태</th><th>검증</th></tr></thead>' +
+          '<tbody>' + (previewRows || '<tr><td colspan="14" class="muted" style="text-align:center;padding:18px">표시할 행이 없습니다.</td></tr>') + '</tbody>' +
         '</table></div>' +
         (parsed.length > 40 ? '<p class="small muted" style="margin-top:6px">상위 40건만 표시합니다. (전체 ' + parsed.length + '건)</p>' : '') +
       '</div>' +
@@ -3232,6 +3565,7 @@
   function performImport() {
     if (!importState) return;
     const mode = importState.mode;
+    const wasPaste = importState.source === 'paste';
     const parsed = buildImportRows();
     const list = parsed.filter(function (r) {
       if (r.errors.length || r.dupFile) return false;
@@ -3250,9 +3584,16 @@
         state.allocations = {};
       }
       let added = 0;
+      let addedBuildings = 0;
+      const createdByKey = {};
       list.forEach(function (r) {
-        let b = state.buildings.find(function (x) { return x.name === r.building; });
-        if (!b) { b = { id: uid('b'), name: r.building, address: '' }; state.buildings.push(b); }
+        // 주소·건물명 기준으로 기존 건물을 찾거나 새로 생성 (같은 이름 + 다른 주소 → 다른 건물)
+        let b = findBuildingForImport(r.building, r.address);
+        if (!b) {
+          const bk = normBldKey(r.building) + '|' + normBldKey(r.address);
+          b = createdByKey[bk];
+          if (!b) { b = { id: uid('b'), name: r.building, address: r.address || '' }; state.buildings.push(b); createdByKey[bk] = b; addedBuildings += 1; }
+        }
         const dupNow = state.tenants.find(function (t) { return t.buildingId === b.id && t.room === r.room; });
         if (dupNow) return;
         state.tenants.push({
@@ -3268,11 +3609,12 @@
       }
       save();
       importState = null;
+      if (wasPaste) ui.excelPasteText = '';
       ui.tab = 'tenants';
       ui.tenantBuilding = 'all';
       ui.tenantSearch = '';
       render();
-      showToast(added + '건 등록 완료' + (skippedDup ? ' · 중복 ' + skippedDup + '건 건너뜀' : '') + (skippedErr ? ' · 오류 ' + skippedErr + '건 제외' : ''), 'success');
+      showToast(added + '건 등록 완료' + (addedBuildings ? ' · 새 건물 ' + addedBuildings + '동' : '') + (skippedDup ? ' · 중복 ' + skippedDup + '건 건너뜀' : '') + (skippedErr ? ' · 오류 ' + skippedErr + '건 제외' : ''), 'success');
     };
 
     if (mode === 'overwrite' && (state.tenants.length > 0 || Object.keys(state.bills).length > 0)) {
@@ -3290,25 +3632,26 @@
   function downloadTemplate() {
     if (!window.XLSX) { showToast('엑셀 모듈을 아직 불러오는 중입니다. 잠시 후 다시 시도해 주세요.', 'error'); return; }
     const rows = [
-      ['건물명', '호수', '세입자명', '연락처', '보증금', '월세', '기본관리비', '계약시작일', '계약종료일', '상태'],
-      ['새빛빌', '101', '홍길동', '010-0000-9001', 10000000, 450000, 60000, '2026-01-01', '2027-12-31', '입주'],
-      ['새빛빌', '102', '김가상', '010-0000-9002', 10000000, 450000, 60000, '2026-03-01', '2026-12-31', '입주'],
-      ['새빛빌', '201', '이예시', '010-0000-9003', 15000000, 500000, 65000, '2025-06-01', '2027-05-31', '입주'],
-      ['별빛하우스', '301', '박샘플', '010-0000-9004', 8000000, 400000, 55000, '2026-02-15', '2026-11-30', '퇴실']
+      ['건물명', '주소', '호수', '세입자명', '연락처', '보증금', '월세', '기본관리비', '계약시작일', '계약종료일', '상태'],
+      ['새빛빌', '가상시 미래구 새빛로 10', '101', '홍길동', '010-0000-9001', 10000000, 450000, 60000, '2026-01-01', '2027-12-31', '입주'],
+      ['새빛빌', '가상시 미래구 새빛로 10', '102', '김가상', '010-0000-9002', 10000000, 450000, 60000, '2026-03-01', '2026-12-31', '입주'],
+      ['새빛빌', '가상시 미래구 새빛로 10', '201', '이예시', '010-0000-9003', 15000000, 500000, 65000, '2025-06-01', '2027-05-31', '입주'],
+      ['별빛하우스', '가상시 미래구 별빛길 20', '301', '박샘플', '010-0000-9004', 8000000, 400000, 55000, '2026-02-15', '2026-11-30', '퇴실']
     ];
     const ws = window.XLSX.utils.aoa_to_sheet(rows);
-    ws['!cols'] = [{ wch: 14 }, { wch: 8 }, { wch: 12 }, { wch: 16 }, { wch: 12 }, { wch: 10 }, { wch: 12 }, { wch: 13 }, { wch: 13 }, { wch: 8 }];
+    ws['!cols'] = [{ wch: 14 }, { wch: 24 }, { wch: 8 }, { wch: 12 }, { wch: 16 }, { wch: 12 }, { wch: 10 }, { wch: 12 }, { wch: 13 }, { wch: 13 }, { wch: 8 }];
     const wb = window.XLSX.utils.book_new();
     window.XLSX.utils.book_append_sheet(wb, ws, '세입자 목록');
     const guide = [
       ['빌라매니저 — 세입자 업로드 표준 양식 작성 안내'],
       ['1. 첫 번째 행은 반드시 헤더(열 이름)로 두세요. 헤더 이름이 같으면 자동으로 매핑됩니다.'],
-      ['2. 필수 항목: 건물명, 호수, 세입자명'],
-      ['3. 연락처는 010-0000-0000 형식(문자)을 권장합니다.'],
-      ['4. 계약시작일·계약종료일은 2026-01-01 형식 또는 엑셀 날짜 서식으로 입력하세요.'],
-      ['5. 상태는 입주 / 퇴실 중 하나로 입력하세요. 비워 두면 입주로 처리됩니다.'],
-      ['6. 금액은 숫자만 입력하세요. 쉼표나 "원"이 있어도 자동으로 정리됩니다.'],
-      ['7. 이 샘플 파일을 그대로 업로드하면 가상의 건물 2동·4세대가 등록됩니다(퇴실 1세대 포함).']
+      ['2. 필수 항목: 건물명(또는 주소), 호수, 세입자명'],
+      ['3. 주소(선택): 같은 건물명이라도 주소가 다르면 서로 다른 건물로 분류됩니다. 건물명을 비우고 주소만 적어도 주소가 건물명이 됩니다.'],
+      ['4. 연락처는 010-0000-0000 형식(문자)을 권장합니다.'],
+      ['5. 계약시작일·계약종료일은 2026-01-01 형식 또는 엑셀 날짜 서식으로 입력하세요.'],
+      ['6. 상태는 입주 / 퇴실 중 하나로 입력하세요. 비워 두면 입주로 처리됩니다.'],
+      ['7. 금액은 숫자만 입력하세요. 쉼표나 "원"이 있어도 자동으로 정리됩니다.'],
+      ['8. 이 샘플 파일을 그대로 업로드하면 가상의 건물 2동·4세대가 등록됩니다(퇴실 1세대 포함).']
     ];
     const ws2 = window.XLSX.utils.aoa_to_sheet(guide);
     ws2['!cols'] = [{ wch: 95 }];
@@ -3908,12 +4251,12 @@
     if (!window.XLSX) { showToast('엑셀 모듈을 아직 불러오는 중입니다. 잠시 후 다시 시도해 주세요.', 'error'); return; }
     const wb = window.XLSX.utils.book_new();
 
-    const tHead = ['건물명', '호수', '세입자명', '연락처', '보증금', '월세', '기본관리비', '계약시작일', '계약종료일', '상태', '메모'];
+    const tHead = ['건물명', '건물 주소', '호수', '세입자명', '연락처', '보증금', '월세', '기본관리비', '계약시작일', '계약종료일', '상태', '메모'];
     const tRows = [tHead].concat(sortedTenants(state.tenants).map(function (t) {
-      return [buildingName(t.buildingId), t.room, t.name, t.phone || '', Number(t.deposit) || 0, Number(t.rent) || 0, Number(t.baseFee) || 0, t.leaseStart || '', t.leaseEnd || '', t.status || '입주', t.memo || ''];
+      return [buildingName(t.buildingId), buildingAddress(t.buildingId), t.room, t.name, t.phone || '', Number(t.deposit) || 0, Number(t.rent) || 0, Number(t.baseFee) || 0, t.leaseStart || '', t.leaseEnd || '', t.status || '입주', t.memo || ''];
     }));
     const ws1 = window.XLSX.utils.aoa_to_sheet(tRows);
-    ws1['!cols'] = [{ wch: 14 }, { wch: 8 }, { wch: 12 }, { wch: 16 }, { wch: 12 }, { wch: 10 }, { wch: 12 }, { wch: 13 }, { wch: 13 }, { wch: 8 }, { wch: 24 }];
+    ws1['!cols'] = [{ wch: 14 }, { wch: 24 }, { wch: 8 }, { wch: 12 }, { wch: 16 }, { wch: 12 }, { wch: 10 }, { wch: 12 }, { wch: 13 }, { wch: 13 }, { wch: 8 }, { wch: 24 }];
     window.XLSX.utils.book_append_sheet(wb, ws1, '세입자 목록');
 
     const bHead = ['청구월', '건물명', '호수', '세입자명'].concat(ITEMS.map(function (i) { return i.label; })).concat(['합계', '납부상태', '납부액']);
@@ -5626,7 +5969,20 @@
         break;
       case 'clear-import':
         importState = null;
-        renderImportPanel();
+        if (ui.excelImportSrc === 'paste') { ui.excelPasteText = ''; renderExcelTab(); }
+        else renderImportPanel();
+        break;
+      case 'import-src':
+        ui.excelImportSrc = el.dataset.src === 'paste' ? 'paste' : 'file';
+        renderExcelTab();
+        break;
+      case 'paste-parse':
+        parsePastedImport();
+        break;
+      case 'paste-clear':
+        ui.excelPasteText = '';
+        importState = null;
+        renderExcelTab();
         break;
       case 'import-select-sheet':
         if (importState && el.dataset.sid) {
@@ -5799,6 +6155,10 @@
   function onViewInput(e) {
     const el = e.target;
     if (!el) return;
+    if (el.id === 'importPasteText') {
+      ui.excelPasteText = el.value;
+      return;
+    }
     if (el.id === 'tenantSearch') {
       ui.tenantSearch = el.value;
       updateTenantTable();
