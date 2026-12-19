@@ -80,18 +80,28 @@
   const REQ_FIELDS = { building: true, room: true, name: true };
 
   const FIELD_SYNONYMS = {
-    building: ['건물명', '건물', '주택명', '빌라명', '건물이름', '주택', '빌딩', '다가구명', '아파트명', '빌라', '건물명칭', '주택이름', '동', '동명', '건물동'],
+    building: ['건물명', '건물', '주택명', '빌라명', '건물이름', '주택', '빌딩', '다가구명', '아파트명', '빌라', '건물명칭', '주택이름', '동', '동명', '건물동', '단지명', '물건명'],
     address: ['주소', '소재지', '건물주소', '도로명', '지번', 'address', 'addr', '건물주소지', '소재지주소', '주소지', '도로명주소', '지번주소', '건물소재지', '건물위치'],
-    room: ['호수', '호실', '호', '방번호', '세대', '룸', '호수번호', '세대호수'],
+    room: ['호수', '호실', '호', '방번호', '세대', '룸', '호수번호', '세대호수', '호실명', '동호수'],
     name: ['세입자', '성명', '임차인', '이름', '세입자명', '임차인명', '입주자', '입주자명', '계약자', '계약자명', '세입자성명'],
-    phone: ['연락처', '전화번호', '휴대폰', '휴대전화', '전화', '휴대폰번호', '핸드폰', '폰번호', '연락처번호', '휴대전화번호'],
+    phone: ['연락처', '전화번호', '휴대폰', '휴대전화', '전화', '휴대폰번호', '핸드폰', '폰번호', '연락처번호', '휴대전화번호', '이동전화1', '이동전화', '전화1', '이동전화번호'],
     deposit: ['보증금', '임대보증금'],
     rent: ['월세', '월임대료', '임대료', '월세금액', '월 임대료'],
     baseFee: ['기본관리비', '관리비', '기본관리비용', '월관리비', '기본 관리비', '관리비(기본)'],
-    leaseStart: ['계약시작일', '계약시작', '시작일', '임대시작일', '입주일', '계약시작일자', '계약 시작일'],
-    leaseEnd: ['계약종료일', '계약종료', '종료일', '임대종료일', '만료일', '계약종료일자', '계약 종료일'],
+    leaseStart: ['계약시작일', '계약시작', '시작일', '임대시작일', '입주일', '입주일자', '계약시작일자', '계약 시작일'],
+    leaseEnd: ['계약종료일', '계약종료', '종료일', '임대종료일', '만료일', '해약일자', '해약일', '만기일자', '만기일', '계약종료일자', '계약 종료일'],
     status: ['상태', '거주상태', '입주상태', '계약상태', '입주여부']
   };
+
+  // 세입자 열이 아닌 '건물주(임대인)·사업자' 정보 열 — '건물주전화'가 연락처나 '건물주'가 건물명으로 잘못 매핑되지 않게 제외
+  // (단 '건물주소'·'소재지'처럼 주소를 뜻하는 열은 제외하지 않음)
+  const IGNORE_HEADER_RES = [/건물주(?!소)/, /임대인/, /소유주/, /소유자/, /집주인/, /사업자/, /등기/, /관리사무소/, /관리인/];
+  function isIgnoredHeader(h) {
+    const n = normHdr(h);
+    if (!n) return true;
+    if (n.indexOf('주소') >= 0 || n.indexOf('소재지') >= 0) return false;
+    return IGNORE_HEADER_RES.some(function (re) { return re.test(n); });
+  }
 
   /* ---------- 관리비·수납 내역 엑셀 이관용 필드 ---------- */
   const BILL_FIELD_LIST = [
@@ -3256,7 +3266,7 @@
     FIELD_LIST.forEach(function (f) {
       const syns = (FIELD_SYNONYMS[f.key] || []).map(normHdr);
       for (let i = 0; i < norm.length; i++) {
-        if (map[i] || !norm[i]) continue;
+        if (map[i] || !norm[i] || isIgnoredHeader(headers[i])) continue;
         if (syns.indexOf(norm[i]) >= 0) { map[i] = f.key; used[f.key] = true; break; }
       }
     });
@@ -3271,7 +3281,7 @@
     });
     pairs.sort(function (a, b) { return b.syn.length - a.syn.length; });
     for (let i = 0; i < norm.length; i++) {
-      if (map[i] || !norm[i]) continue;
+      if (map[i] || !norm[i] || isIgnoredHeader(headers[i])) continue;
       for (let j = 0; j < pairs.length; j++) {
         if (used[pairs[j].key]) continue;
         if (norm[i].indexOf(pairs[j].syn) >= 0) { map[i] = pairs[j].key; used[pairs[j].key] = true; break; }
@@ -3306,8 +3316,13 @@
       if (d.length === 10 && d.indexOf('10') === 0) d = '0' + d;
     }
     if (d.length === 11) return d.slice(0, 3) + '-' + d.slice(3, 7) + '-' + d.slice(7);
-    if (d.length === 10) return d.slice(0, 3) + '-' + d.slice(3, 6) + '-' + d.slice(6);
-    return s;
+    if (d.length === 10) {
+      // 서울(02)은 지역번호가 2자리
+      if (d.indexOf('02') === 0) return d.slice(0, 2) + '-' + d.slice(2, 6) + '-' + d.slice(6);
+      return d.slice(0, 3) + '-' + d.slice(3, 6) + '-' + d.slice(6);
+    }
+    if (d.length === 9 && d.indexOf('02') === 0) return d.slice(0, 2) + '-' + d.slice(2, 5) + '-' + d.slice(5);
+    return s.replace(/[()]/g, '').replace(/\s+/g, ' ').trim();
   }
   function dateToYmd(v) {
     if (v == null || v === '') return '';
@@ -3349,15 +3364,34 @@
       const idxOf = {};
       mapping.forEach(function (f, i) { if (f && idxOf[f] == null) idxOf[f] = i; });
       const defBuilding = String(sh.defaultBuilding || '').trim();
+      const hasBldCol = idxOf.building != null;
+      const hasAddrCol = idxOf.address != null;
+      // 같은 표 안에서 바로 위 행의 건물명·주소를 빈칸에 자동으로 이어받기(Fill-down)
+      let lastBuildingCell = '';
+      let lastAddressCell = '';
       for (let r = sh.headerRowIdx + 1; r < aoa.length; r++) {
         const raw = aoa[r];
         if (!raw || raw.every(function (c) { return c === '' || c == null; })) continue;
-        if (isRepeatedHeaderRow(raw, sh.headers || [])) continue;
+        if (isRepeatedHeaderRow(raw, sh.headers || [])) { lastBuildingCell = ''; lastAddressCell = ''; continue; }
         const get = function (f) { return idxOf[f] != null ? raw[idxOf[f]] : ''; };
-        const buildingCell = strVal(get('building'));
-        const addressCell = strVal(get('address'));
+        let buildingCell = strVal(get('building'));
+        let addressCell = strVal(get('address'));
+        let buildingInherited = false;
+        let addressInherited = false;
+        // 호수·세입자명 등 실제 행 데이터가 있는 줄에만 적용 (완전 빈 행 제외)
+        const rowHasData = ['room', 'name', 'phone', 'leaseStart', 'leaseEnd', 'deposit', 'rent', 'baseFee', 'status'].some(function (k) {
+          return strVal(get(k)) !== '';
+        });
+        if (hasBldCol) {
+          if (buildingCell) lastBuildingCell = buildingCell;
+          else if (rowHasData && lastBuildingCell) { buildingCell = lastBuildingCell; buildingInherited = true; }
+        }
+        if (hasAddrCol) {
+          if (addressCell) lastAddressCell = addressCell;
+          else if (rowHasData && lastAddressCell) { addressCell = lastAddressCell; addressInherited = true; }
+        }
         let bldName = buildingCell || defBuilding;
-        let buildingAuto = !buildingCell && !!defBuilding;
+        let buildingAuto = !buildingCell && !!defBuilding && !buildingInherited;
         let nameFromAddress = false;
         // 건물명이 비어 있고 주소만 있으면 주소를 건물명으로 자동 채움
         if (!bldName && addressCell) { bldName = addressCell; nameFromAddress = true; }
@@ -3367,6 +3401,8 @@
         const rec = {
           building: bldName,
           buildingAuto: buildingAuto,
+          buildingInherited: buildingInherited,
+          addressInherited: addressInherited,
           nameFromAddress: nameFromAddress,
           address: addressCell,
           matchedBuildingId: matched ? matched.id : '',
@@ -3493,8 +3529,8 @@
       return '<tr class="' + trClass + '">' +
         '<td>' + (i + 1) + '</td>' +
         '<td>' + esc(r.sheetLabel || '-') + '</td>' +
-        '<td>' + esc(r.building || '-') + (r.nameFromAddress ? '<span class="row-note">주소 → 건물명 자동</span>' : r.buildingAuto ? '<span class="row-note">시트명 자동</span>' : '') + '</td>' +
-        '<td>' + (r.address ? esc(r.address) : '-') + ((r.building || r.address) ? (r.matchedBuildingId ? '<span class="row-note match">기존 건물에 연결</span>' : '<span class="row-note new">새 건물로 생성</span>') : '') + '</td>' +
+        '<td>' + esc(r.building || '-') + (r.nameFromAddress ? '<span class="row-note">주소 → 건물명 자동</span>' : r.buildingInherited ? '<span class="row-note">위 행 건물명 자동 채움</span>' : r.buildingAuto ? '<span class="row-note">시트명 자동</span>' : '') + '</td>' +
+        '<td>' + (r.address ? esc(r.address) : '-') + (r.addressInherited ? '<span class="row-note">위 행 주소 자동 채움</span>' : '') + ((r.building || r.address) ? (r.matchedBuildingId ? '<span class="row-note match">기존 건물에 연결</span>' : '<span class="row-note new">새 건물로 생성</span>') : '') + '</td>' +
         '<td>' + esc(r.room || '-') + '</td>' +
         '<td>' + esc(r.name || '-') + '</td>' +
         '<td>' + esc(r.phone || '-') + '</td>' +
