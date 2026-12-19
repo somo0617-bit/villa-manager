@@ -12,6 +12,26 @@
   window.addEventListener('unhandledrejection', function (e) { window.__vmErrors.push('unhandledrejection: ' + String(e.reason)); });
 
   /* ============================================================
+     0. 모드 · 클라우드(Supabase) 상태
+     appMode: 'landing' (진입 화면) | 'demo' (브라우저 데모) | 'cloud' (업체 클라우드)
+     ============================================================ */
+  const IS_CLOUD_CFG = !!(window.VM_CONFIG && window.VM_CONFIG.SUPABASE_URL && window.VM_CONFIG.SUPABASE_ANON_KEY && window.supabase && window.supabase.createClient);
+  const CLOUD_COMPANY_KEY = 'villa-manager.cloudCompany';
+  let sb = null;
+  let appMode = 'landing';
+  let adminUIReady = false;
+  function isCloud() { return appMode === 'cloud'; }
+
+  const cloud = {
+    user: null, email: '', companyId: null, company: null, role: 'member', memberships: [],
+    status: 'idle',        // idle | syncing | synced | error
+    error: '', lastSyncAt: null, lastSynced: null,
+    syncing: false, syncQueued: false, syncTimer: null, retryTimer: null, retryDelay: 4000,
+    remoteTimer: null, lastOwnWriteAt: 0, pullSeq: 0, channel: null, ready: false, errorToastShown: false
+  };
+  const landing = { tab: 'login', busy: false, notice: '' };
+
+  /* ============================================================
      1. 상수 · 유틸
      ============================================================ */
   const STORAGE_KEY = 'villa-manager.v1';
@@ -134,6 +154,7 @@
   }
   let _uidSeq = 0;
   function uid(prefix) {
+    if (appMode === 'cloud' && window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
     _uidSeq += 1;
     return (prefix || 'id') + '_' + Date.now().toString(36) + '_' + _uidSeq.toString(36) + Math.random().toString(36).slice(2, 6);
   }
@@ -214,6 +235,7 @@
   }
 
   function save() {
+    if (appMode === 'cloud') { cloudScheduleSync(); return; }
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
     catch (e) { showToast('브라우저 저장 공간이 부족해 저장하지 못했습니다.', 'error'); }
   }
@@ -792,19 +814,34 @@
   function boot() {
     const params = new URLSearchParams(location.search);
     const billParam = params.get('bill');
-    if (billParam) { bootTenantMode(billParam); return; }
-    bootAdmin();
+    if (billParam) {
+      // 세입자 스마트 고지서 화면은 로그인 없이 링크만으로 열립니다.
+      const admin = document.getElementById('adminRoot');
+      if (admin) admin.hidden = true;
+      const lr = document.getElementById('landingRoot');
+      if (lr) lr.hidden = true;
+      bootTenantMode(billParam);
+      return;
+    }
+    cloudInitClient();
+    if (sb) {
+      sb.auth.getSession().then(function (res) {
+        const sess = res && res.data && res.data.session;
+        if (sess && sess.user) cloudResume(sess);
+        else showLanding();
+      }).catch(function (err) {
+        console.warn('세션 확인 실패', err);
+        showLanding();
+      });
+    } else {
+      showLanding();
+    }
   }
 
-  function bootAdmin() {
-    const first = !loadState();
-    if (first) { state = buildSampleState(); save(); }
-
-    if (!state.buildings.some(function (b) { return b.id === ui.billBuilding; })) {
-      ui.billBuilding = state.buildings.length ? state.buildings[0].id : 'all';
-    }
-    const created = ensureBillsForMonth(currentYm());
-    if (created) save();
+  /* 관리자 화면 공통 UI 바인딩 (데모·클라우드 공용, 1회만) */
+  function initAdminUI() {
+    if (adminUIReady) return;
+    adminUIReady = true;
 
     // 무거운 라이브러리(엑셀·이미지 캡처)는 관리자 화면에서만 동적 로드
     Promise.all([loadScript('vendor/xlsx.full.min.js'), loadScript('vendor/html2canvas.min.js')])
@@ -826,7 +863,793 @@
     view.addEventListener('change', onViewChange);
     view.addEventListener('input', onViewInput);
 
+    const logoutBtn = document.getElementById('logoutBtn');
+    if (logoutBtn) logoutBtn.addEventListener('click', cloudLogout);
+    const switchBtn = document.getElementById('companySwitchBtn');
+    if (switchBtn) switchBtn.addEventListener('click', openCompanySwitchModal);
+    const cloudLoginBtn = document.getElementById('cloudLoginBtn');
+    if (cloudLoginBtn) cloudLoginBtn.addEventListener('click', goLanding);
+  }
+
+  function resetUiForState() {
+    ui.tab = 'dashboard';
+    ui.tenantBuilding = 'all'; ui.tenantSearch = ''; ui.tenantShowMoved = false;
+    ui.billBuilding = state.buildings.length ? state.buildings[0].id : 'all';
+    ui.billYm = currentYm();
+  }
+
+  /* ---------- 데모 체험 모드 (로그인 없이 · localStorage) ---------- */
+  function enterDemo() {
+    appMode = 'demo';
+    const first = !loadState();
+    if (first) { state = buildSampleState(); save(); }
+    const lr = document.getElementById('landingRoot');
+    if (lr) lr.hidden = true;
+    const admin = document.getElementById('adminRoot');
+    admin.hidden = false;
+    initAdminUI();
+    resetUiForState();
+    const created = ensureBillsForMonth(currentYm());
+    if (created) save();
+    updateModeChrome();
     render();
+    showToast('🧪 데모 체험 모드로 들어왔습니다. (가상 샘플 데이터)', 'success');
+  }
+
+  /* 데모 모드에서 정식판 로그인 화면으로 복귀 */
+  function goLanding() {
+    cloudUnsubscribe();
+    appMode = 'landing';
+    state = null;
+    const admin = document.getElementById('adminRoot');
+    if (admin) admin.hidden = true;
+    landing.tab = 'login'; landing.notice = ''; landing.busy = false;
+    showLanding();
+  }
+
+  /* ============================================================
+     7-B. 진입 화면 (로그인 · 새 업체 시작 · 초대 코드 합류 · 데모)
+     ============================================================ */
+  function showLanding(notice) {
+    appMode = 'landing';
+    cloudUnsubscribe();
+    const admin = document.getElementById('adminRoot');
+    if (admin) admin.hidden = true;
+    const lr = document.getElementById('landingRoot');
+    if (!lr) return;
+    lr.hidden = false;
+    landing.notice = notice || '';
+    renderLanding();
+  }
+
+  function renderLanding() {
+    const lr = document.getElementById('landingRoot');
+    if (!lr) return;
+    const tab = landing.tab;
+    landing.btnText = tab === 'login' ? '☁️ 로그인' : tab === 'signup' ? '🚀 새 업체 시작하기' : '🤝 초대 코드로 합류하기';
+    const field = function (id, label, type, ph, ac, extra) {
+      return '<label class="auth-field"><span>' + label + '</span><input id="' + id + '" class="input" type="' + (type || 'text') + '" placeholder="' + esc(ph || '') + '" autocomplete="' + (ac || 'off') + '"' + (extra || '') + '></label>';
+    };
+    let fields = '';
+    let btnText = '로그인';
+    let hint = '';
+    if (tab === 'login') {
+      fields = field('authEmail', '이메일', 'email', 'company@example.com', 'username') +
+        field('authPassword', '비밀번호', 'password', '비밀번호', 'current-password');
+      btnText = '☁️ 로그인';
+      hint = '가입할 때 쓴 이메일·비밀번호로 로그인하면 내 업체 데이터를 클라우드에서 그대로 불러옵니다.';
+    } else if (tab === 'signup') {
+      fields = field('authCompany', '관리업체명 *', 'text', '예: 한빛주택관리', 'organization') +
+        field('authEmail', '대표 이메일 *', 'email', 'company@example.com', 'username') +
+        field('authPassword', '비밀번호 * (6자 이상)', 'password', '6자 이상', 'new-password') +
+        field('authPassword2', '비밀번호 확인 *', 'password', '다시 입력', 'new-password');
+      btnText = '🚀 새 업체 시작하기';
+      hint = '업체를 새로 만들면 빈 업체 공간이 열리고 내가 대표가 됩니다. 직원은 업체 설정에 표시된 8자리 초대 코드로 합류합니다.';
+    } else {
+      fields = field('authCode', '직원 초대 코드 * (8자리)', 'text', '예: 1A2B3C4D', 'off', ' maxlength="12" style="text-transform:uppercase;letter-spacing:.12em;font-weight:800"') +
+        field('authEmail', '이메일 *', 'email', 'company@example.com', 'username') +
+        field('authPassword', '비밀번호 * (6자 이상)', 'password', '6자 이상', 'new-password') +
+        field('authPassword2', '비밀번호 확인 *', 'password', '다시 입력', 'new-password');
+      btnText = '🤝 초대 코드로 합류하기';
+      hint = '같은 업체 직원이 업체 설정 화면에 표시된 8자리 초대 코드를 입력하면, 그 업체 데이터를 함께 사용합니다. 가입된 이메일이면 같은 비밀번호로 로그인 후 합류됩니다.';
+    }
+
+    lr.innerHTML = '' +
+      '<div class="landing">' +
+        '<header class="landing-top">' +
+          '<div class="landing-brand">' +
+            '<div class="brand-logo" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11 12 3l9 8"/><path d="M5 10v10h14V10"/><rect x="10" y="14" width="4" height="6"/></svg></div>' +
+            '<div class="brand-text"><b>빌라매니저</b><small>다가구 주택관리 · 스마트 고지서</small></div>' +
+          '</div>' +
+          '<span class="landing-pill">☁️ 정식 클라우드 SaaS</span>' +
+        '</header>' +
+        '<main class="landing-main">' +
+          '<section class="landing-hero">' +
+            '<span class="hero-badge">정식 버전 v2 · 업체별 로그인 · 클라우드 동기화</span>' +
+            '<h1>빌라매니저 <span>정식판</span></h1>' +
+            '<p class="hero-sub">다가구·빌라 관리업체를 위한 <b>세입자 관리 · 관리비 1/N 정산 · 스마트 고지서 · 엑셀 이관 · 영수증 OCR</b>을 한 곳에서. 이제 업체별 계정으로 로그인하면 PC·스마트폰 어디서나 같은 데이터로 일합니다.</p>' +
+            '<ul class="hero-feats">' +
+              '<li><i>☁️</i><div><b>클라우드 DB 자동 저장</b><span>세입자·청구·수납 내역이 실시간으로 동기화되어 다른 PC·스마트폰에서도 그대로 보입니다.</span></div></li>' +
+              '<li><i>👥</i><div><b>업체별 공간 + 직원 초대 코드</b><span>업체마다 데이터가 완전히 분리되고, 초대 코드를 아는 같은 업체 직원만 함께 사용합니다.</span></div></li>' +
+              '<li><i>🧾</i><div><b>기존 기능 100% 그대로</b><span>엑셀 이관, 1/N 균등 배분, 수납률 대시보드, 스마트 고지서(PNG·지로 OCR·QR), 어르신 큰 글씨 인쇄, 영수증 OCR, 엑셀/JSON 백업.</span></div></li>' +
+            '</ul>' +
+          '</section>' +
+          '<section class="landing-panels">' +
+            '<div class="landing-card cloud-card">' +
+              '<div class="lc-head"><span class="lc-ico">☁️</span><div><h2>정식 클라우드판</h2><p>이메일로 로그인하거나, 새 업체를 만들거나, 초대 코드로 합류하세요.</p></div></div>' +
+              '<div class="auth-tabs" role="tablist">' +
+                '<button type="button" data-auth-tab="login" class="' + (tab === 'login' ? 'active' : '') + '">로그인</button>' +
+                '<button type="button" data-auth-tab="signup" class="' + (tab === 'signup' ? 'active' : '') + '">새 업체 시작</button>' +
+                '<button type="button" data-auth-tab="join" class="' + (tab === 'join' ? 'active' : '') + '">초대 코드로 합류</button>' +
+              '</div>' +
+              '<form id="authForm" class="auth-form" novalidate>' +
+                fields +
+                '<div id="authError" class="form-error" ' + (landing.notice ? '' : 'hidden') + '>' + esc(landing.notice || '') + '</div>' +
+                '<button type="submit" id="authSubmit" class="btn primary block lg"' + (landing.busy ? ' disabled' : '') + '>' + (landing.busy ? '처리 중…' : btnText) + '</button>' +
+              '</form>' +
+              '<p class="auth-hint">' + hint + '</p>' +
+              '<p class="lc-note">🔒 업체 데이터는 업체 전용 클라우드 DB에 저장되며, 데이터베이스 보안 정책(RLS)으로 같은 업체 직원만 읽고 쓸 수 있습니다.</p>' +
+            '</div>' +
+            '<div class="landing-card demo-card">' +
+              '<div class="lc-head"><span class="lc-ico">🧪</span><div><h2>데모 체험</h2><p>로그인 없이 가상 샘플 데이터로 모든 기능을 바로 둘러보세요.</p></div></div>' +
+              '<ul class="demo-list">' +
+                '<li>가상 업체 <b>(주)한빛주택관리</b> · 건물 2동(해오름빌 8세대 · 다온빌리지 6세대)</li>' +
+                '<li>대시보드 · 엑셀 이관 · 1/N 배분 · 스마트 고지서 · OCR · 큰 글씨 인쇄 전부 체험</li>' +
+                '<li>영업 시연용으로 그대로 사용할 수 있습니다 (데이터는 이 브라우저에만 저장)</li>' +
+              '</ul>' +
+              '<button type="button" id="demoEnterBtn" class="btn block lg demo-btn">🧪 데모 체험하기 (로그인 없이)</button>' +
+              '<p class="lc-note">샘플의 이름·연락처·계좌·건물은 모두 가상의 값입니다.</p>' +
+            '</div>' +
+          '</section>' +
+        '</main>' +
+        '<footer class="landing-foot">빌라매니저 — 다가구 주택관리 &amp; 스마트 고지서 · 정식 클라우드판</footer>' +
+      '</div>';
+
+    lr.querySelectorAll('[data-auth-tab]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        landing.tab = b.dataset.authTab; landing.notice = ''; landing.busy = false; renderLanding();
+        const first = lr.querySelector('.auth-field input');
+        if (first) { try { first.focus(); } catch (e) { /* noop */ } }
+      });
+    });
+    const demoBtn = lr.querySelector('#demoEnterBtn');
+    if (demoBtn) demoBtn.addEventListener('click', enterDemo);
+    const form = lr.querySelector('#authForm');
+    if (form) form.addEventListener('submit', function (e) { e.preventDefault(); submitAuth(); });
+  }
+
+  function authErr(msg) {
+    const box = document.getElementById('authError');
+    if (box) { box.hidden = false; box.textContent = msg; }
+  }
+  function setAuthBusy(b) {
+    landing.busy = b;
+    const btn = document.getElementById('authSubmit');
+    if (btn) { btn.disabled = b; btn.textContent = b ? '처리 중…' : (landing.btnText || '로그인'); }
+  }
+  function mapAuthError(err) {
+    const m = String((err && (err.message || err.error_description || err.msg)) || err || '');
+    if (/Invalid login credentials/i.test(m)) return '이메일 또는 비밀번호가 올바르지 않습니다.';
+    if (/Email not confirmed/i.test(m)) return '이메일 인증이 필요합니다.';
+    if (/User already registered|already been registered|already exists/i.test(m)) return '이미 가입된 이메일입니다. "로그인" 탭에서 로그인하거나, 초대 코드로 합류해 주세요.';
+    if (/Password should be at least/i.test(m)) return '비밀번호는 6자 이상이어야 합니다.';
+    if (/Unable to validate email address|invalid email/i.test(m)) return '이메일 형식을 확인해 주세요.';
+    if (/INVITE_CODE_NOT_FOUND/.test(m)) return '초대 코드를 찾을 수 없습니다. 업체 설정에 표시된 8자리 코드를 확인해 주세요.';
+    if (/INVITE_CODE_REQUIRED/.test(m)) return '초대 코드를 입력해 주세요.';
+    if (/COMPANY_NAME_REQUIRED/.test(m)) return '관리업체명을 입력해 주세요.';
+    if (/NOT_AUTHENTICATED/.test(m)) return '로그인이 필요합니다. 다시 시도해 주세요.';
+    if (/Failed to fetch|NetworkError|Load failed|fetch/i.test(m)) return '네트워크 오류입니다. 인터넷 연결을 확인하고 다시 시도해 주세요.';
+    if (/rate limit|too many/i.test(m)) return '요청이 너무 잦습니다. 잠시 후 다시 시도해 주세요.';
+    return '오류: ' + (m || '알 수 없는 오류');
+  }
+  function authVal(id) { const el = document.getElementById(id); return el ? el.value.trim() : ''; }
+
+  async function submitAuth() {
+    if (landing.busy || !sb) return;
+    const tab = landing.tab;
+    const email = authVal('authEmail');
+    const pwEl = document.getElementById('authPassword');
+    const pw = pwEl ? pwEl.value : '';
+    const pw2El = document.getElementById('authPassword2');
+    const pw2 = pw2El ? pw2El.value : '';
+    const company = authVal('authCompany');
+    const code = authVal('authCode').toUpperCase().replace(/\s+/g, '');
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { authErr('이메일을 올바르게 입력해 주세요.'); return; }
+    if (pw.length < 6) { authErr('비밀번호는 6자 이상으로 입력해 주세요.'); return; }
+    if (tab !== 'login' && pw !== pw2) { authErr('비밀번호 확인이 일치하지 않습니다.'); return; }
+    if (tab === 'signup' && !company) { authErr('관리업체명을 입력해 주세요.'); return; }
+    if (tab === 'join' && code.length < 4) { authErr('초대 코드를 입력해 주세요.'); return; }
+
+    setAuthBusy(true);
+    const fail = function (err) { setAuthBusy(false); authErr(mapAuthError(err)); };
+    try {
+      if (tab === 'login') {
+        const r = await sb.auth.signInWithPassword({ email: email, password: pw });
+        if (r.error) { fail(r.error); return; }
+        await cloudResume(r.data.session);
+        return;
+      }
+      // 새 업체 시작 / 초대 코드 합류: 가입(또는 기존 이메일이면 로그인) 후 RPC로 업체 생성·합류
+      let session = null;
+      const su = await sb.auth.signUp({ email: email, password: pw });
+      if (su.error) {
+        if (/already/i.test(String(su.error.message || ''))) {
+          const si = await sb.auth.signInWithPassword({ email: email, password: pw });
+          if (si.error) { fail(si.error); return; }
+          session = si.data.session;
+        } else { fail(su.error); return; }
+      } else {
+        session = su.data && su.data.session;
+        if (!session) {
+          const si = await sb.auth.signInWithPassword({ email: email, password: pw });
+          if (si.error) { setAuthBusy(false); authErr('가입 확인 메일이 발송되었습니다. 메일 인증 후 로그인해 주세요.'); return; }
+          session = si.data.session;
+        }
+      }
+      if (!session || !session.user) { setAuthBusy(false); authErr('로그인 세션을 만들지 못했습니다. 다시 시도해 주세요.'); return; }
+      cloud.user = session.user;
+      cloud.email = session.user.email || email;
+      if (tab === 'signup') {
+        const rpc = await sb.rpc('create_company_and_join', { p_name: company });
+        if (rpc.error) { fail(rpc.error); return; }
+        await cloudResume(session, { companyId: rpc.data && rpc.data.id, message: '새 업체 "' + company + '"를 만들었습니다. 빈 업체 공간에서 바로 시작하세요!' });
+      } else {
+        const rpc = await sb.rpc('join_company_by_invite_code', { p_code: code });
+        if (rpc.error) { fail(rpc.error); return; }
+        await cloudResume(session, { companyId: rpc.data && rpc.data.id, message: '"' + ((rpc.data && rpc.data.name) || '') + '" 업체에 합류했습니다. 같은 업체 데이터를 함께 사용합니다.' });
+      }
+    } catch (err) {
+      console.error(err);
+      fail(err);
+    }
+  }
+
+  /* ============================================================
+     7-C. 클라우드 모드 — 인증 · 동기화 · 실시간 반영
+     ============================================================ */
+  function cloudInitClient() {
+    if (sb || !IS_CLOUD_CFG) return sb;
+    try {
+      sb = window.supabase.createClient(window.VM_CONFIG.SUPABASE_URL, window.VM_CONFIG.SUPABASE_ANON_KEY, {
+        auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'villa-manager.auth.v1' }
+      });
+    } catch (e) {
+      console.error('Supabase 초기화 실패', e);
+      sb = null;
+    }
+    return sb;
+  }
+
+  function numVal(v) { const n = Number(v); return isFinite(n) ? n : 0; }
+  function dateVal(v) { return v == null ? '' : String(v).slice(0, 10); }
+
+  async function cloudLoadMemberships(userId) {
+    const r = await sb.from('company_members')
+      .select('role, company_id, companies(id, name, invite_code)')
+      .eq('user_id', userId);
+    if (r.error) throw r.error;
+    const map = {};
+    (r.data || []).forEach(function (m) {
+      if (!m.companies) return;
+      const id = m.company_id;
+      if (!map[id] || m.role === 'owner') map[id] = { company_id: id, role: m.role, name: m.companies.name, invite_code: m.companies.invite_code };
+    });
+    cloud.memberships = Object.keys(map).map(function (k) { return map[k]; });
+    return cloud.memberships;
+  }
+
+  async function cloudResume(session, opts) {
+    cloud.user = session && session.user;
+    cloud.email = (cloud.user && cloud.user.email) || '';
+    try {
+      await cloudLoadMemberships(cloud.user.id);
+    } catch (err) {
+      console.error('멤버십 조회 실패', err);
+      setAuthBusy(false);
+      showLanding(mapAuthError(err));
+      return;
+    }
+    if (!cloud.memberships.length) {
+      setAuthBusy(false);
+      landing.tab = 'signup';
+      landing.notice = '이 이메일은 아직 어느 업체에도 속해 있지 않습니다. "새 업체 시작"으로 업체를 만들거나, "초대 코드로 합류" 탭에서 기존 업체에 들어가세요.';
+      renderLanding();
+      return;
+    }
+    if (opts && opts.companyId && !cloud.memberships.some(function (m) { return m.company_id === opts.companyId; })) {
+      try { await cloudLoadMemberships(cloud.user.id); } catch (e) { /* noop */ }
+    }
+    let cid = (opts && opts.companyId) || null;
+    if (!cid) { try { cid = localStorage.getItem(CLOUD_COMPANY_KEY); } catch (e) { /* noop */ } }
+    if (!cid || !cloud.memberships.some(function (m) { return m.company_id === cid; })) cid = cloud.memberships[0].company_id;
+    await cloudEnter(cid, opts);
+  }
+
+  async function cloudEnter(cid, opts) {
+    appMode = 'cloud';
+    cloud.companyId = cid;
+    cloud.ready = false;
+    try { localStorage.setItem(CLOUD_COMPANY_KEY, cid); } catch (e) { /* noop */ }
+    const m = (cloud.memberships || []).find(function (x) { return x.company_id === cid; });
+    cloud.role = m ? m.role : 'member';
+    landing.busy = false;
+    const lr = document.getElementById('landingRoot');
+    if (lr) lr.hidden = true;
+    const admin = document.getElementById('adminRoot');
+    admin.hidden = false;
+    initAdminUI();
+    const view = document.getElementById('view');
+    if (view) view.innerHTML = '<div class="card cloud-loading"><div class="spinner"></div><b>☁️ 클라우드에서 업체 데이터를 불러오는 중…</b><span>잠시만 기다려 주세요.</span></div>';
+    try {
+      await cloudPullAll({ initial: true });
+    } catch (err) {
+      console.error('클라우드 불러오기 실패', err);
+      if (view) view.innerHTML = '<div class="card cloud-loading"><b>⚠️ 업체 데이터를 불러오지 못했습니다</b><span>' + esc(String(err && err.message ? err.message : err)) + '</span><button type="button" class="btn primary" id="cloudRetryLoad">다시 시도</button></div>';
+      const rb = document.getElementById('cloudRetryLoad');
+      if (rb) rb.addEventListener('click', function () { cloudEnter(cid, opts); });
+      updateModeChrome();
+      return;
+    }
+    cloud.ready = true;
+    resetUiForState();
+    const created = ensureBillsForMonth(currentYm());
+    if (created) save();
+    updateModeChrome();
+    cloudSubscribe();
+    render();
+    if (opts && opts.message) showToast(opts.message, 'success');
+  }
+
+  function cloudAttachMeta() {
+    if (!isCloud() || !state) return;
+    state.meta = Object.assign({}, state.meta || {}, {
+      cloud: true,
+      inviteCode: (cloud.company && cloud.company.invite_code) || (state.meta && state.meta.inviteCode) || '',
+      role: cloud.role,
+      companyId: cloud.companyId
+    });
+  }
+
+  function isUuidStr(s) { return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(s || '')); }
+  /* 데모·백업 파일에서 온 비-UUID id를 클라우드용 UUID로 바꾸고 참조를 재매핑 (JSON 복원용) */
+  function cloudReassignIds(st) {
+    if (!window.crypto || typeof window.crypto.randomUUID !== 'function') return;
+    const bmap = {};
+    const tmap = {};
+    st.buildings.forEach(function (b) { if (!isUuidStr(b.id)) { const nid = window.crypto.randomUUID(); bmap[b.id] = nid; b.id = nid; } });
+    st.tenants.forEach(function (t) {
+      if (bmap[t.buildingId]) t.buildingId = bmap[t.buildingId];
+      if (!isUuidStr(t.id)) { const nid = window.crypto.randomUUID(); tmap[t.id] = nid; t.id = nid; }
+    });
+    const nb = {};
+    Object.keys(st.bills).forEach(function (k) { const p = k.split('|'); nb[p[0] + '|' + (tmap[p[1]] || p[1])] = st.bills[k]; });
+    st.bills = nb;
+    const na = {};
+    Object.keys(st.allocations).forEach(function (k) { const p = k.split('|'); na[p[0] + '|' + (bmap[p[1]] || p[1])] = st.allocations[k]; });
+    st.allocations = na;
+  }
+
+  async function cloudPullAll(opts) {
+    if (!sb || !cloud.companyId) throw new Error('not in cloud');
+    const cid = cloud.companyId;
+    const seq = ++cloud.pullSeq;
+    const res = await Promise.all([
+      sb.from('companies').select('*').eq('id', cid).maybeSingle(),
+      sb.from('buildings').select('*').eq('company_id', cid),
+      sb.from('tenants').select('*').eq('company_id', cid),
+      sb.from('bills').select('*').eq('company_id', cid),
+      sb.from('allocations').select('*').eq('company_id', cid),
+      sb.from('settings_meta').select('*').eq('company_id', cid).eq('key', 'settings').maybeSingle()
+    ]);
+    for (let i = 0; i < res.length; i++) { if (res[i] && res[i].error) throw res[i].error; }
+    if (seq !== cloud.pullSeq) return false;
+    if (!res[0].data) throw new Error('업체 정보를 찾을 수 없습니다. (권한이 없거나 삭제된 업체)');
+    const co = res[0].data;
+    cloud.company = co;
+    const extra = (res[5].data && res[5].data.value) || {};
+    const settings = {
+      companyName: co.name || '',
+      contact: co.phone || '',
+      bankName: co.bank_name || '',
+      accountNo: co.account_no || '',
+      accountHolder: co.account_holder || '',
+      giroNo: co.giro_no || '',
+      dueType: extra.dueType === 'day' ? 'day' : 'eom',
+      dueDay: Number(extra.dueDay) || 25,
+      billMemo: co.notice_note || ''
+    };
+    const buildings = (res[1].data || []).map(function (b) { return { id: b.id, name: b.name || '', address: b.address || '' }; });
+    const tenants = (res[2].data || []).map(function (t) {
+      return {
+        id: t.id, buildingId: t.building_id || '', room: t.unit || '', name: t.name || '', phone: t.phone || '',
+        deposit: numVal(t.deposit), rent: numVal(t.rent), baseFee: numVal(t.base_fee),
+        leaseStart: dateVal(t.contract_start), leaseEnd: dateVal(t.contract_end),
+        status: t.status === '퇴실' ? '퇴실' : '입주', memo: t.memo || ''
+      };
+    });
+    const bills = {};
+    (res[3].data || []).forEach(function (b) {
+      bills[b.month + '|' + b.tenant_id] = {
+        items: {
+          base: numVal(b.base_fee), water: numVal(b.water), electric: numVal(b.electricity), internet: numVal(b.internet),
+          parking: numVal(b.parking), cleaning: numVal(b.cleaning), other: numVal(b.etc_fee)
+        },
+        status: (b.status === 'paid' || b.status === 'partial') ? b.status : 'unpaid',
+        paid: numVal(b.paid_amount)
+      };
+    });
+    const allocations = {};
+    (res[4].data || []).forEach(function (a) {
+      if (!a.building_id) return;
+      allocations[a.month + '|' + a.building_id] = {
+        water: numVal(a.water), electric: numVal(a.electricity), cleaning: numVal(a.cleaning),
+        appliedAt: a.applied_at || '', units: Number(a.units) || 0
+      };
+    });
+    state = normalizeState({ settings: settings, buildings: buildings, tenants: tenants, bills: bills, allocations: allocations, meta: {} });
+    cloudAttachMeta();
+    cloud.lastSynced = cloudSnapshot(state);
+    cloud.status = 'synced';
+    cloud.error = '';
+    cloud.lastSyncAt = Date.now();
+    cloud.errorToastShown = false;
+    cloudUpdateBadge();
+    if (!opts || !opts.initial) {
+      const ae = document.activeElement;
+      const viewEl = document.getElementById('view');
+      const editing = ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) && viewEl && viewEl.contains(ae);
+      renderUiLight();
+      if (!editing) render();
+    }
+    return true;
+  }
+
+  function renderUiLight() {
+    const chip = document.getElementById('companyChip');
+    if (chip && state) chip.textContent = state.settings.companyName || '업체명 미설정';
+    const sw = document.getElementById('companySwitchBtn');
+    if (sw && state) { sw.textContent = '🏢 업체 전환'; sw.title = (state.settings.companyName || '내 업체') + ' · 업체 전환 / 새 업체 / 초대 코드 합류'; }
+    cloudUpdateBadge();
+  }
+
+  /* 현재 로컬 상태를 DB 행 스냅샷(문자열 해시 역할)으로 변환 */
+  function cloudSnapshot(st) {
+    const cid = cloud.companyId;
+    const snap = { companies: '', settings: '', buildings: {}, tenants: {}, bills: {}, allocations: {} };
+    if (!st) return snap;
+    snap.companies = JSON.stringify({
+      name: st.settings.companyName || '', phone: st.settings.contact || '',
+      bank_name: st.settings.bankName || '', account_no: st.settings.accountNo || '',
+      account_holder: st.settings.accountHolder || '', giro_no: st.settings.giroNo || '',
+      notice_note: st.settings.billMemo || ''
+    });
+    snap.settings = JSON.stringify({ dueType: st.settings.dueType === 'day' ? 'day' : 'eom', dueDay: Number(st.settings.dueDay) || 25 });
+    const bName = {};
+    st.buildings.forEach(function (b) { bName[b.id] = b.name || ''; });
+    st.buildings.forEach(function (b) {
+      snap.buildings[b.id] = JSON.stringify({ id: b.id, company_id: cid, name: b.name || '', address: b.address || '' });
+    });
+    const tById = {};
+    st.tenants.forEach(function (t) {
+      tById[t.id] = t;
+      snap.tenants[t.id] = JSON.stringify({
+        id: t.id, company_id: cid,
+        building_id: (t.buildingId && bName[t.buildingId] != null) ? t.buildingId : null,
+        building: bName[t.buildingId] || '',
+        unit: String(t.room == null ? '' : t.room), name: t.name || '', phone: t.phone || '',
+        contract_start: t.leaseStart || null, contract_end: t.leaseEnd || null,
+        base_fee: Number(t.baseFee) || 0, deposit: Number(t.deposit) || 0, rent: Number(t.rent) || 0,
+        status: t.status === '퇴실' ? '퇴실' : '입주', memo: t.memo || ''
+      });
+    });
+    Object.keys(st.bills).forEach(function (k) {
+      const p = String(k).split('|'); const ym = p[0], tid = p[1];
+      const t = tById[tid]; if (!t) return;
+      const bill = st.bills[k]; const it = (bill && bill.items) || {};
+      snap.bills[k] = JSON.stringify({
+        company_id: cid, tenant_id: tid, month: ym,
+        building: bName[t.buildingId] || '', unit: String(t.room == null ? '' : t.room), tenant_name: t.name || '',
+        base_fee: Number(it.base) || 0, water: Number(it.water) || 0, electricity: Number(it.electric) || 0,
+        internet: Number(it.internet) || 0, parking: Number(it.parking) || 0, cleaning: Number(it.cleaning) || 0,
+        etc_fee: Number(it.other) || 0,
+        paid_amount: billPaidAmount(bill),
+        status: bill && (bill.status === 'paid' || bill.status === 'partial') ? bill.status : 'unpaid'
+      });
+    });
+    Object.keys(st.allocations).forEach(function (k) {
+      const p = String(k).split('|'); const ym = p[0], bid = p[1];
+      const a = st.allocations[k];
+      if (!a || !st.buildings.some(function (b) { return b.id === bid; })) return;
+      snap.allocations[k] = JSON.stringify({
+        company_id: cid, month: ym, building_id: bid, building: bName[bid] || '',
+        water: Number(a.water) || 0, electricity: Number(a.electric) || 0, cleaning: Number(a.cleaning) || 0,
+        units: Number(a.units) || 0, applied_at: a.appliedAt || null
+      });
+    });
+    return snap;
+  }
+
+  function cloudScheduleSync(delay) {
+    if (appMode !== 'cloud' || !cloud.companyId || !cloud.ready) return;
+    clearTimeout(cloud.syncTimer);
+    cloud.status = 'syncing';
+    cloudUpdateBadge();
+    cloud.syncTimer = setTimeout(function () {
+      cloud.syncTimer = null;
+      cloudSyncNow();
+    }, delay == null ? 450 : delay);
+  }
+
+  function cloudChunks(arr, size) {
+    const out = [];
+    for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
+    return out;
+  }
+  function snapRows(snap, key, prevSnap) {
+    const prev = prevSnap ? (prevSnap[key] || {}) : null;
+    return Object.keys(snap[key]).filter(function (k) { return !prev || prev[k] !== snap[key][k]; }).map(function (k) { return JSON.parse(snap[key][k]); });
+  }
+
+  async function cloudSyncNow() {
+    if (appMode !== 'cloud' || !cloud.companyId || !cloud.ready) return;
+    if (cloud.syncing) { cloud.syncQueued = true; return; }
+    clearTimeout(cloud.retryTimer);
+    cloud.syncing = true;
+    cloud.status = 'syncing';
+    cloudUpdateBadge();
+    let ok = false;
+    try {
+      let guard = 0;
+      do {
+        cloud.syncQueued = false;
+        await cloudSyncPass();
+        guard += 1;
+      } while (cloud.syncQueued && guard < 5 && appMode === 'cloud');
+      ok = true;
+    } catch (err) {
+      console.error('클라우드 동기화 실패', err);
+      cloud.status = 'error';
+      cloud.error = String((err && err.message) || err);
+      cloudUpdateBadge();
+      if (!cloud.errorToastShown) {
+        cloud.errorToastShown = true;
+        showToast('☁️ 동기화 오류: ' + cloud.error + ' — 잠시 후 자동으로 다시 시도합니다.', 'error');
+      }
+      cloud.retryTimer = setTimeout(function () { cloudSyncNow(); }, cloud.retryDelay);
+    } finally {
+      cloud.syncing = false;
+      if (ok) {
+        cloud.status = 'synced';
+        cloud.error = '';
+        cloud.lastSyncAt = Date.now();
+        cloud.errorToastShown = false;
+        cloudUpdateBadge();
+      }
+    }
+  }
+
+  async function cloudSyncPass() {
+    const cid = cloud.companyId;
+    const now = cloudSnapshot(state);
+    const prev = cloud.lastSynced || { companies: '', settings: '', buildings: {}, tenants: {}, bills: {}, allocations: {} };
+
+    // 1) 삭제 (하위 → 상위)
+    const delBillKeys = Object.keys(prev.bills).filter(function (k) { return !(k in now.bills); });
+    for (let i = 0; i < delBillKeys.length; i++) {
+      const p = delBillKeys[i].split('|');
+      const r = await sb.from('bills').delete().eq('company_id', cid).eq('tenant_id', p[1]).eq('month', p[0]);
+      if (r.error) throw r.error;
+    }
+    const delAllocKeys = Object.keys(prev.allocations).filter(function (k) { return !(k in now.allocations); });
+    for (let i = 0; i < delAllocKeys.length; i++) {
+      const p = delAllocKeys[i].split('|');
+      const r = await sb.from('allocations').delete().eq('company_id', cid).eq('building_id', p[1]).eq('month', p[0]);
+      if (r.error) throw r.error;
+    }
+    const delTenantIds = Object.keys(prev.tenants).filter(function (id) { return !(id in now.tenants); });
+    for (const ch of cloudChunks(delTenantIds, 100)) {
+      const r = await sb.from('tenants').delete().eq('company_id', cid).in('id', ch);
+      if (r.error) throw r.error;
+    }
+    const delBldIds = Object.keys(prev.buildings).filter(function (id) { return !(id in now.buildings); });
+    for (const ch of cloudChunks(delBldIds, 100)) {
+      const r = await sb.from('buildings').delete().eq('company_id', cid).in('id', ch);
+      if (r.error) throw r.error;
+    }
+
+    // 2) 업서트 (상위 → 하위)
+    for (const ch of cloudChunks(snapRows(now, 'buildings', prev), 200)) {
+      const r = await sb.from('buildings').upsert(ch, { onConflict: 'id' });
+      if (r.error) throw r.error;
+    }
+    for (const ch of cloudChunks(snapRows(now, 'tenants', prev), 200)) {
+      const r = await sb.from('tenants').upsert(ch, { onConflict: 'id' });
+      if (r.error) throw r.error;
+    }
+    for (const ch of cloudChunks(snapRows(now, 'bills', prev), 200)) {
+      const r = await sb.from('bills').upsert(ch, { onConflict: 'tenant_id,month' });
+      if (r.error) throw r.error;
+    }
+    for (const ch of cloudChunks(snapRows(now, 'allocations', prev), 200)) {
+      const r = await sb.from('allocations').upsert(ch, { onConflict: 'company_id,month,building_id' });
+      if (r.error) throw r.error;
+    }
+
+    // 3) 업체 정보 · 부가 설정
+    if (prev.companies !== now.companies) {
+      const row = JSON.parse(now.companies);
+      const r = await sb.from('companies').update(row).eq('id', cid).select('id, name, invite_code, owner_id');
+      if (r.error) throw r.error;
+      if (r.data && r.data[0]) {
+        cloud.company = Object.assign({}, cloud.company || {}, r.data[0]);
+        if (state.meta) state.meta.inviteCode = r.data[0].invite_code || state.meta.inviteCode || '';
+      }
+    }
+    if (prev.settings !== now.settings) {
+      const r = await sb.from('settings_meta').upsert({ company_id: cid, key: 'settings', value: JSON.parse(now.settings) }, { onConflict: 'company_id,key' });
+      if (r.error) throw r.error;
+    }
+    cloud.lastOwnWriteAt = Date.now();
+    cloud.lastSynced = now;
+  }
+
+  /* ---------- 실시간 반영 (다른 PC·스마트폰의 변경) ---------- */
+  function cloudUnsubscribe() {
+    if (sb && cloud.channel) { try { sb.removeChannel(cloud.channel); } catch (e) { /* noop */ } }
+    cloud.channel = null;
+    clearTimeout(cloud.remoteTimer);
+  }
+
+  function cloudSubscribe() {
+    cloudUnsubscribe();
+    if (!sb || !cloud.companyId) return;
+    const cid = cloud.companyId;
+    let ch = sb.channel('vm-' + cid + '-' + Date.now());
+    ['tenants', 'bills', 'buildings', 'allocations', 'settings_meta'].forEach(function (tb) {
+      ch = ch.on('postgres_changes', { event: '*', schema: 'public', table: tb, filter: 'company_id=eq.' + cid }, cloudOnRemote);
+    });
+    ch = ch.on('postgres_changes', { event: '*', schema: 'public', table: 'companies', filter: 'id=eq.' + cid }, cloudOnRemote);
+    cloud.channel = ch.subscribe();
+  }
+
+  function cloudOnRemote() {
+    if (appMode !== 'cloud' || !cloud.ready) return;
+    if (Date.now() - cloud.lastOwnWriteAt < 2500) return; // 내 저장의 반향은 무시
+    clearTimeout(cloud.remoteTimer);
+    cloud.remoteTimer = setTimeout(function () { cloudRemoteRefresh(); }, 600);
+  }
+
+  async function cloudRemoteRefresh() {
+    if (appMode !== 'cloud' || !cloud.ready) return;
+    if (cloud.syncing || cloud.status === 'syncing') { cloud.remoteTimer = setTimeout(cloudRemoteRefresh, 800); return; }
+    try { await cloudPullAll(); } catch (err) { console.warn('원격 변경 불러오기 실패', err); }
+  }
+
+  /* ---------- 모드 표시 · 헤더 ---------- */
+  function cloudUpdateBadge() {
+    const el = document.getElementById('modeBadge');
+    if (!el) return;
+    if (appMode === 'cloud') {
+      el.className = 'mode-badge cloud ' + (cloud.status || 'idle');
+      el.textContent = cloud.status === 'syncing' ? '☁️ 클라우드 정식판 · 동기화 중…'
+        : cloud.status === 'error' ? '☁️ 클라우드 정식판 · 동기화 오류'
+          : cloud.status === 'synced' ? '☁️ 클라우드 정식판 · 동기화됨'
+            : '☁️ 클라우드 정식판';
+      el.title = cloud.lastSyncAt ? ('마지막 동기화 ' + new Date(cloud.lastSyncAt).toLocaleTimeString('ko-KR')) : '';
+    } else if (appMode === 'demo') {
+      el.className = 'mode-badge demo';
+      el.textContent = '🧪 데모 체험 모드';
+      el.title = '데이터는 이 브라우저에만 저장됩니다.';
+    } else {
+      el.className = 'mode-badge';
+      el.textContent = '';
+    }
+  }
+
+  function updateModeChrome() {
+    const cloudOn = appMode === 'cloud';
+    const demoOn = appMode === 'demo';
+    cloudUpdateBadge();
+    const sw = document.getElementById('companySwitchBtn');
+    if (sw) sw.hidden = !cloudOn;
+    const lo = document.getElementById('logoutBtn');
+    if (lo) lo.hidden = !cloudOn;
+    const cl = document.getElementById('cloudLoginBtn');
+    if (cl) cl.hidden = !demoOn;
+    const sn = document.getElementById('sidebarNoteText');
+    if (sn) {
+      sn.innerHTML = cloudOn
+        ? '☁️ 업체 클라우드 DB에 자동 저장·동기화됩니다.<br>다른 PC·스마트폰에서 같은 계정으로 로그인하면 그대로 보입니다.'
+        : '데이터는 이 브라우저에만 저장됩니다.<br>엑셀·JSON으로 언제든 백업하세요.';
+    }
+    const nb = document.getElementById('sidebarNoteBadge');
+    if (nb) nb.textContent = cloudOn ? '☁️ 클라우드 동기화' : '데모 · 서버비 0원';
+    renderUiLight();
+  }
+
+  /* ---------- 업체 전환 · 로그아웃 ---------- */
+  function openCompanySwitchModal() {
+    if (appMode !== 'cloud') return;
+    const ms = cloud.memberships || [];
+    const rows = ms.map(function (m) {
+      const cur = m.company_id === cloud.companyId;
+      return '<div class="switch-row' + (cur ? ' current' : '') + '">' +
+        '<div><b>' + esc(m.name) + '</b><span class="small muted">' + (m.role === 'owner' ? '대표' : '직원') + ' · 초대 코드 ' + esc(m.invite_code || '') + (cur ? ' · 현재 업체' : '') + '</span></div>' +
+        (cur ? '<span class="badge blue">사용 중</span>' : '<button type="button" class="btn sm primary" data-sw="' + esc(m.company_id) + '">전환</button>') +
+        '</div>';
+    }).join('');
+    openModal({
+      title: '업체 전환 · 계정',
+      size: 'md',
+      bodyHtml: '<div class="switch-info"><span>로그인 계정</span><b>' + esc(cloud.email || '') + '</b></div>' +
+        '<h4 class="switch-h">내가 속한 업체</h4>' +
+        '<div class="switch-list">' + (rows || '<p class="muted small">소속 업체가 없습니다.</p>') + '</div>' +
+        '<h4 class="switch-h">새 업체 만들기</h4>' +
+        '<div class="switch-new"><input id="swNewName" class="input" placeholder="새 관리업체명 (예: 한빛주택관리)">' +
+        '<button type="button" class="btn" id="swNewBtn">＋ 업체 만들기</button></div>' +
+        '<h4 class="switch-h">초대 코드로 다른 업체 합류</h4>' +
+        '<div class="switch-new"><input id="swCode" class="input" placeholder="8자리 초대 코드" maxlength="12" style="text-transform:uppercase;letter-spacing:.08em">' +
+        '<button type="button" class="btn" id="swJoinBtn">합류하기</button></div>' +
+        '<div class="form-error" id="swError" hidden style="margin-top:10px"></div>',
+      footerHtml: '<button class="btn ghost" type="button" data-close-modal>닫기</button><button class="btn danger-ghost" type="button" id="swLogout">로그아웃</button>',
+      onMount: function (w) {
+        const errBox = w.querySelector('#swError');
+        const fail = function (e) { errBox.hidden = false; errBox.textContent = mapAuthError(e); };
+        w.querySelectorAll('[data-sw]').forEach(function (b) {
+          b.addEventListener('click', async function () {
+            closeModal(w);
+            await cloudEnter(b.dataset.sw);
+            showToast('업체를 전환했습니다.', 'success');
+          });
+        });
+        w.querySelector('#swNewBtn').addEventListener('click', async function () {
+          const btn = this;
+          const name = w.querySelector('#swNewName').value.trim();
+          if (!name) { fail('새 관리업체명을 입력해 주세요.'); return; }
+          btn.disabled = true;
+          const r = await sb.rpc('create_company_and_join', { p_name: name });
+          if (r.error) { btn.disabled = false; fail(r.error); return; }
+          try { await cloudLoadMemberships(cloud.user.id); } catch (e) { /* noop */ }
+          closeModal(w);
+          await cloudEnter(r.data.id, { message: '새 업체 "' + name + '"를 만들었습니다.' });
+        });
+        w.querySelector('#swJoinBtn').addEventListener('click', async function () {
+          const btn = this;
+          const code = w.querySelector('#swCode').value.trim().toUpperCase().replace(/\s+/g, '');
+          if (!code) { fail('초대 코드를 입력해 주세요.'); return; }
+          btn.disabled = true;
+          const r = await sb.rpc('join_company_by_invite_code', { p_code: code });
+          if (r.error) { btn.disabled = false; fail(r.error); return; }
+          try { await cloudLoadMemberships(cloud.user.id); } catch (e) { /* noop */ }
+          closeModal(w);
+          await cloudEnter(r.data.id, { message: '"' + r.data.name + '" 업체에 합류했습니다.' });
+        });
+        w.querySelector('#swLogout').addEventListener('click', function () { closeModal(w); cloudLogout(); });
+      }
+    });
+  }
+
+  async function cloudLogout() {
+    if (appMode !== 'cloud') return;
+    const ok = await confirmModal({
+      title: '로그아웃',
+      message: '이 브라우저에서 로그아웃할까요?<br>클라우드에 저장된 데이터는 그대로 남아 있어 다시 로그인하면 그대로 불러옵니다.',
+      okText: '로그아웃'
+    });
+    if (!ok) return;
+    cloudUnsubscribe();
+    cloud.ready = false;
+    cloud.companyId = null; cloud.company = null; cloud.lastSynced = null; cloud.status = 'idle';
+    clearTimeout(cloud.syncTimer); clearTimeout(cloud.retryTimer);
+    cloud.syncTimer = null;
+    try { localStorage.removeItem(CLOUD_COMPANY_KEY); } catch (e) { /* noop */ }
+    if (sb) { try { await sb.auth.signOut(); } catch (e) { console.warn(e); } }
+    state = null;
+    const admin = document.getElementById('adminRoot');
+    if (admin) admin.hidden = true;
+    landing.tab = 'login'; landing.notice = ''; landing.busy = false;
+    showLanding();
+    showToast('로그아웃했습니다. 다시 로그인하면 클라우드 데이터를 그대로 불러옵니다.');
   }
 
   function switchTab(tab) {
@@ -851,6 +1674,7 @@
     if (titleEl) titleEl.textContent = PAGE_TITLE[ui.tab] || '';
     const chip = document.getElementById('companyChip');
     if (chip) chip.textContent = state.settings.companyName || '업체명 미설정';
+    if (appMode === 'cloud') renderUiLight();
 
     const view = document.getElementById('view');
     if (ui.tab === 'dashboard') {
@@ -931,11 +1755,18 @@
       html += '<div class="card empty-big">' +
         '<div class="empty-ico">🏢</div>' +
         '<h3>아직 등록된 세대가 없습니다</h3>' +
-        '<p>가상의 샘플 데이터로 바로 체험하거나, 기존 세입자 엑셀 리스트를 올려 시작하세요.</p>' +
-        '<div class="btn-row">' +
-          '<button class="btn primary" data-action="load-sample">✨ 샘플 데이터 불러오기</button>' +
-          '<button class="btn" data-action="goto-tab" data-tab="excel">📥 엑셀로 세입자 가져오기</button>' +
-          '<button class="btn" data-action="open-add-tenant">＋ 세입자 직접 추가</button>' +
+        (isCloud()
+          ? '<p>이 업체 공간은 비어 있습니다. 기존 세입자 엑셀 리스트를 올리거나 세입자를 직접 추가해 시작하세요.<br>입력한 내용은 업체 클라우드 DB에 자동 저장·동기화됩니다.</p>' +
+            '<div class="btn-row">' +
+              '<button class="btn primary" data-action="goto-tab" data-tab="excel">📥 엑셀로 세입자 가져오기</button>' +
+              '<button class="btn" data-action="open-add-tenant">＋ 세입자 직접 추가</button>' +
+            '</div>'
+          : '<p>가상의 샘플 데이터로 바로 체험하거나, 기존 세입자 엑셀 리스트를 올려 시작하세요.</p>' +
+            '<div class="btn-row">' +
+              '<button class="btn primary" data-action="load-sample">✨ 샘플 데이터 불러오기</button>' +
+              '<button class="btn" data-action="goto-tab" data-tab="excel">📥 엑셀로 세입자 가져오기</button>' +
+              '<button class="btn" data-action="open-add-tenant">＋ 세입자 직접 추가</button>' +
+            '</div>') +
         '</div></div>';
       return html;
     }
@@ -2673,6 +3504,8 @@
       });
       if (!ok) return;
       state = normalizeState(data);
+      if (isCloud()) cloudReassignIds(state);
+      cloudAttachMeta();
       save();
       ui.tenantBuilding = 'all'; ui.tenantSearch = '';
       ui.billBuilding = state.buildings.length ? state.buildings[0].id : 'all';
@@ -3243,8 +4076,25 @@
      ============================================================ */
   function renderSettings() {
     const s = state.settings;
+    const cloudOn = isCloud();
+    const cloudCard = cloudOn ? (
+      '<div class="card cloud-info-card">' +
+        '<div class="card-head"><div><h3>☁️ 클라우드 · 직원 초대</h3><p class="sub">다른 직원이 아래 초대 코드로 합류하면 같은 업체 데이터를 함께 사용합니다.</p></div>' +
+          '<span class="pill blue">' + (state.meta && state.meta.role === 'owner' ? '대표 계정' : '직원 계정') + '</span></div>' +
+        '<div class="invite-box"><div><span class="small muted">직원 초대 코드 (8자리)</span><b id="inviteCodeText">' + esc((state.meta && state.meta.inviteCode) || '--------') + '</b></div>' +
+          '<button type="button" class="btn primary sm" data-action="copy-invite">코드 복사</button></div>' +
+        '<div class="cloud-meta">' +
+          '<div><span>로그인 계정</span><b>' + esc(cloud.email || '') + '</b></div>' +
+          '<div><span>동기화 상태</span><b>' + (cloud.status === 'syncing' ? '동기화 중…' : cloud.status === 'error' ? '오류: ' + esc(cloud.error) : '동기화됨' + (cloud.lastSyncAt ? ' · ' + new Date(cloud.lastSyncAt).toLocaleTimeString('ko-KR') : '')) + '</b></div>' +
+        '</div>' +
+        '<div class="btn-row">' +
+          '<button type="button" class="btn sm" data-action="sync-now">🔄 지금 동기화</button>' +
+          '<button type="button" class="btn sm" data-action="open-switch">🏢 업체 전환 / 새 업체</button>' +
+          '<button type="button" class="btn sm danger-ghost" data-action="cloud-logout">로그아웃</button>' +
+        '</div>' +
+      '</div>') : '';
     return '' +
-      '<div class="page-head"><div><h2>업체 설정</h2><p class="sub">고지서와 안내 문자에 표시되는 관리업체 정보, 입금 계좌, 기본 납부기한을 설정합니다. 설정은 이 브라우저에 자동 저장됩니다.</p></div></div>' +
+      '<div class="page-head"><div><h2>업체 설정</h2><p class="sub">고지서와 안내 문자에 표시되는 관리업체 정보, 입금 계좌, 기본 납부기한을 설정합니다. ' + (cloudOn ? '설정은 업체 클라우드 DB에 저장되어 모든 기기에서 동기화됩니다.' : '설정은 이 브라우저에 자동 저장됩니다.') + '</p></div></div>' +
       '<div class="settings-grid">' +
         '<div class="card">' +
           '<h3>관리업체 정보</h3>' +
@@ -3263,11 +4113,13 @@
                 '<span class="inline-day" id="dueDayWrap"' + (s.dueType === 'day' ? '' : ' hidden') + '><input id="setDueDay" type="number" class="input" min="1" max="28" value="' + (Number(s.dueDay) || 25) + '"><span>일</span></span>' +
               '</div></label>' +
             '<label class="form-field span2"><span>금융결제원 지로번호 (선택 · 7자리)</span><input id="setGiroNo" class="input" inputmode="numeric" maxlength="7" value="' + esc(s.giroNo || '') + '" placeholder="예: 1234567 (비워 두면 계좌 납부용)"><small class="field-help">실제 은행 공과금 수납기(ATM) 스캔 수납을 쓰시려면 금융결제원 지로 이용기관 등록 후 발급받은 7자리 지로번호가 필요합니다.</small></label>' +
-            '<label class="form-field span2"><span>입금 안내 문구 (스마트 고지서 하단)</span><input id="setBillMemo" class="input" value="' + esc(s.billMemo) + '" placeholder="예: 입금 시 세입자 성명(호수)으로 입금해 주세요."></label>' +
+            '<label class="form-field span2"><span>입금 안내 문구 (스마트 고지서 하단)</span><input id="setBillMemo" class="input" value="' + esc(s.billMemo) + '" placeholder="예: 입금 시 세입자 성함(호수)으로 입금해 주세요."></label>' +
           '</div>' +
           '<div class="form-actions"><button type="button" class="btn primary" data-action="save-settings">설정 저장</button></div>' +
         '</div>' +
         '<div class="stack">' +
+          cloudCard +
+          (cloudOn ? '' : (
           '<div class="card">' +
             '<h3>샘플 데이터</h3>' +
             '<p class="sub">가상의 건물 2동(해오름빌 8세대 · 다온빌리지 6세대) 샘플로 모든 기능을 바로 체험할 수 있습니다.</p>' +
@@ -3276,10 +4128,19 @@
               '<button type="button" class="btn danger-ghost" data-action="reset-all">전체 데이터 초기화</button>' +
             '</div>' +
             '<p class="small muted" style="margin-top:10px">현재: 건물 ' + state.buildings.length + '동 · 세입자 ' + state.tenants.length + '명 · 청구 기록 ' + Object.keys(state.bills).length + '건</p>' +
-          '</div>' +
+          '</div>')) +
+          (cloudOn ? (
+          '<div class="card">' +
+            '<h3>데이터 정리</h3>' +
+            '<p class="sub">이 업체의 모든 건물·세입자·청구 기록을 지워 <b>빈 업체 상태</b>로 만듭니다. 업체 설정과 초대 코드는 유지되며, 클라우드에서도 삭제됩니다.</p>' +
+            '<div class="btn-row"><button type="button" class="btn danger-ghost" data-action="reset-all">전체 데이터 초기화</button></div>' +
+            '<p class="small muted" style="margin-top:10px">현재: 건물 ' + state.buildings.length + '동 · 세입자 ' + state.tenants.length + '명 · 청구 기록 ' + Object.keys(state.bills).length + '건</p>' +
+          '</div>') : '') +
           '<div class="card">' +
             '<h3>데이터 백업 · 복원</h3>' +
-            '<p class="sub">모든 데이터는 이 브라우저(localStorage)에만 저장됩니다. JSON 파일로 백업하고 다른 PC·브라우저에서 복원하세요.</p>' +
+            '<p class="sub">' + (cloudOn
+              ? '모든 데이터는 업체 클라우드 DB에 자동 저장됩니다. JSON 파일로 백업해 두거나 다른 업체에 복원할 수도 있습니다.'
+              : '모든 데이터는 이 브라우저(localStorage)에만 저장됩니다. JSON 파일로 백업하고 다른 PC·브라우저에서 복원하세요.') + '</p>' +
             '<div class="btn-row">' +
               '<button type="button" class="btn" data-action="backup-json">JSON 백업 다운로드</button>' +
               '<button type="button" class="btn" data-action="restore-json">JSON 복원</button>' +
@@ -3288,10 +4149,16 @@
           '</div>' +
           '<div class="card">' +
             '<h3>이용 안내</h3>' +
-            '<p class="sub">· 모든 데이터는 <b>이 브라우저에만</b> 저장되며 서버로 전송되지 않습니다.<br>' +
-            '· 스마트 고지서 링크(<code>?bill=...</code>)에는 고지서 내용이 압축되어 들어가 세입자 폰에서 서버 없이 열립니다.<br>' +
-            '· 브라우저 데이터를 지우면 기록도 사라지니 JSON 백업을 주기적으로 받아 두세요.<br>' +
-            '· 샘플 데이터의 이름·연락처·계좌는 모두 가상의 값입니다.</p>' +
+            '<p class="sub">' + (cloudOn
+              ? '· 모든 데이터는 <b>업체 전용 클라우드 DB</b>에 저장되어 다른 PC·스마트폰에서 로그인해도 그대로 보입니다.<br>' +
+                '· 새로 만든 세입자·청구·수납은 바꾸는 즉시 자동 저장·동기화됩니다(우측 상단 ☁️ 배지로 상태 확인).<br>' +
+                '· 같은 업체 직원은 초대 코드로 합류해 데이터를 함께 씁니다. 다른 업체와는 데이터가 완전히 분리됩니다.<br>' +
+                '· 스마트 고지서 링크(<code>?bill=...</code>)에는 고지서 내용이 압축되어 들어가 세입자 폰에서 서버 없이 열립니다.<br>' +
+                '· 샘플 데이터의 이름·연락처·계좌는 모두 가상의 값입니다.'
+              : '· 모든 데이터는 <b>이 브라우저에만</b> 저장되며 서버로 전송되지 않습니다.<br>' +
+                '· 스마트 고지서 링크(<code>?bill=...</code>)에는 고지서 내용이 압축되어 들어가 세입자 폰에서 서버 없이 열립니다.<br>' +
+                '· 브라우저 데이터를 지우면 기록도 사라지니 JSON 백업을 주기적으로 받아 두세요.<br>' +
+                '· 샘플 데이터의 이름·연락처·계좌는 모두 가상의 값입니다.') + '</p>' +
           '</div>' +
         '</div>' +
       '</div>';
@@ -3326,6 +4193,7 @@
   }
 
   function askLoadSample() {
+    if (isCloud()) { showToast('클라우드 정식판에서는 샘플 데이터를 불러올 수 없습니다. 데모 체험 모드에서 사용해 주세요.', 'error'); return; }
     const hasData = state.tenants.length > 0 || Object.keys(state.bills).length > 0;
     const doIt = function () {
       const keepSettings = state.settings;
@@ -3364,6 +4232,7 @@
     }).then(function (ok) {
       if (!ok) return;
       state = normalizeState({ settings: state.settings, buildings: [], tenants: [], bills: {}, allocations: {}, meta: {} });
+      cloudAttachMeta();
       ui.tenantBuilding = 'all'; ui.tenantSearch = ''; ui.tenantShowMoved = false;
       ui.billBuilding = 'all'; ui.billYm = currentYm();
       save(); render();
@@ -3479,6 +4348,23 @@
         break;
       case 'save-settings':
         saveSettings();
+        break;
+      case 'copy-invite': {
+        const code = (state.meta && state.meta.inviteCode) || '';
+        if (!code) { showToast('초대 코드를 불러오지 못했습니다.', 'error'); break; }
+        copyText(code, '직원 초대 코드가 복사되었습니다: ' + code);
+        break;
+      }
+      case 'sync-now':
+        cloudSyncNow().then(function () {
+          if (cloud.status === 'synced') showToast('☁️ 동기화 완료', 'success');
+        });
+        break;
+      case 'open-switch':
+        openCompanySwitchModal();
+        break;
+      case 'cloud-logout':
+        cloudLogout();
         break;
       case 'do-import':
         performImport();

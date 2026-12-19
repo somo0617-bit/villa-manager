@@ -4,15 +4,18 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#0b1f3f">
-  <meta name="description" content="다가구 주택관리 & 스마트 고지서 프로그램 — 세입자 엑셀 이관, 월별 관리비 1/N 정산, 카톡·문자용 모바일 고지서 발송. 서버비 0원, 데이터는 내 브라우저에만 저장됩니다.">
+  <meta name="description" content="다가구 주택관리 & 스마트 고지서 프로그램 — 세입자 엑셀 이관, 월별 관리비 1/N 정산, 카톡·문자용 모바일 고지서 발송, 업체별 로그인·클라우드 동기화.">
   <title>빌라매니저 — 다가구 주택관리 &amp; 스마트 고지서</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1f3f'/%3E%3Cpath d='M14 30 32 15l18 15v19a3 3 0 0 1-3 3H17a3 3 0 0 1-3-3z' fill='%232563eb'/%3E%3Crect x='27' y='34' width='10' height='18' rx='1.5' fill='%23fff'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="css/style.css?v=3">
+  <link rel="stylesheet" href="css/style.css?v=4">
 </head>
 <body>
 
+  <!-- ===================== 진입 화면 (로그인 · 새 업체 시작 · 데모 체험) ===================== -->
+  <div id="landingRoot" hidden></div>
+
   <!-- ===================== 관리자 화면 ===================== -->
-  <div id="adminRoot" class="app">
+  <div id="adminRoot" class="app" hidden>
     <aside class="sidebar">
       <div class="brand">
         <div class="brand-logo" aria-hidden="true">
@@ -48,8 +51,8 @@
       </nav>
 
       <div class="sidebar-note">
-        <div class="sidebar-note-badge">서버비 0원</div>
-        <p>데이터는 이 브라우저에만 저장됩니다.<br>엑셀·JSON으로 언제든 백업하세요.</p>
+        <div class="sidebar-note-badge" id="sidebarNoteBadge">서버비 0원</div>
+        <p id="sidebarNoteText">데이터는 이 브라우저에만 저장됩니다.<br>엑셀·JSON으로 언제든 백업하세요.</p>
       </div>
     </aside>
 
@@ -60,6 +63,10 @@
         </div>
         <div class="topbar-right">
           <span class="company-chip" id="companyChip">(주)한빛주택관리</span>
+          <span class="mode-badge" id="modeBadge"></span>
+          <button class="btn sm" id="companySwitchBtn" type="button" hidden>🏢 업체 전환</button>
+          <button class="btn sm ghost" id="logoutBtn" type="button" hidden>로그아웃</button>
+          <button class="btn sm primary" id="cloudLoginBtn" type="button" hidden>☁️ 정식판 로그인</button>
           <span class="today-chip" id="todayChip"></span>
         </div>
       </header>
@@ -78,6 +85,8 @@
 
   <script src="vendor/pako.min.js"></script>
   <script src="vendor/qrcode.js"></script>
-  <script src="js/app.js?v=3"></script>
+  <script src="vendor/supabase.min.js"></script>
+  <script src="js/config.js?v=1"></script>
+  <script src="js/app.js?v=4"></script>
 </body>
 </html>
