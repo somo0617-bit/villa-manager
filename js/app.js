@@ -1774,6 +1774,7 @@
   function switchTab(tab) {
     ui.tab = tab;
     render();
+    if (tab === 'dashboard' && isCloud()) refreshActiveNotices();
     try { window.scrollTo(0, 0); } catch (e) { /* noop */ }
   }
 
@@ -1787,6 +1788,7 @@
   };
 
   function render() {
+    if (!state) return;
     document.querySelectorAll('.nav-btn').forEach(function (b) {
       b.classList.toggle('active', b.dataset.tab === ui.tab);
     });
@@ -2137,7 +2139,7 @@
     };
     q('#tfSave').addEventListener('click', submit);
     q('#tenantForm').addEventListener('submit', function (e) { e.preventDefault(); submit(); });
-    setTimeout(function () { try { q('#tfRoom').focus(); } catch (e) { /* noop */ } }, 40);
+    try { q('#tfRoom').focus(); } catch (e) { /* noop */ }
   }
 
   function askDeleteTenant(id) {
@@ -4734,7 +4736,7 @@
       save();
       ui.tab = 'billing';
       ui.billYm = month;
-      if (ui.billBuilding !== 'all' && !buildingById(ui.billBuilding)) ui.billBuilding = 'all';
+      ui.billBuilding = 'all';
       closeModal(wrap);
       render();
       showToast(msg, type || 'success');
@@ -5130,6 +5132,22 @@
     }
   }
 
+  let _noticeRefreshBusy = false;
+  /* 전체 공지 비활성화·삭제는 RLS 때문에 실시간 이벤트가 업체 화면에 닿지 않을 수 있어
+     주기적·화면 복귀 시 재조회로 대시보드 배너를 최신 상태로 유지한다. */
+  async function refreshActiveNotices() {
+    if (appMode !== 'cloud' || !cloud.ready || cloud.remoteAsAdmin || !sb) return;
+    if (document.hidden || _noticeRefreshBusy) return;
+    const sig = function () {
+      return JSON.stringify((cloud.notices || []).map(function (n) { return [n.id, n.title, n.content, n.level, n.is_active, n.created_at]; }));
+    };
+    const before = sig();
+    _noticeRefreshBusy = true;
+    try { await loadActiveNotices(); } catch (e) { /* noop */ }
+    _noticeRefreshBusy = false;
+    if (before !== sig() && appMode === 'cloud' && ui.tab === 'dashboard') render();
+  }
+
   async function loadSupportTickets() {
     if (!sb || !cloud.companyId) { cloud.tickets = []; return; }
     try {
@@ -5462,9 +5480,10 @@
   }
   function opsOnRemote() {
     if (appMode !== 'ops' || !ops.user) return;
-    if (Date.now() - ops.lastOwnWriteAt < 2500) return; // 내 저장의 반향은 무시
     clearTimeout(ops.refreshTimer);
-    ops.refreshTimer = setTimeout(opsLiveRefresh, 700);
+    // 내 저장의 반향 직후에는 잠시 미루되, 그 사이 다른 기기에서 바뀐 내용도 놓치지 않도록 한 번은 다시 읽는다.
+    const recentOwn = Date.now() - ops.lastOwnWriteAt < 2500;
+    ops.refreshTimer = setTimeout(opsLiveRefresh, recentOwn ? 2700 : 700);
   }
   async function opsLiveRefresh() {
     if (appMode !== 'ops' || !ops.user) return;
@@ -5700,7 +5719,7 @@
     if (!el) return;
     if (el.id === 'opsLogoutBtn') { opsLogout(); return; }
     if (el.id === 'opsNoticeCreateBtn') { opsCreateNotice(); return; }
-    if (el.dataset.opsTab) { ops.tab = el.dataset.opsTab; if (ops.tab === 'tickets' && !ops.editingTicketId && ops.tickets.length) ops.editingTicketId = ops.tickets[0].id; renderOps(); return; }
+    if (el.dataset.opsTab) { ops.tab = el.dataset.opsTab; if (ops.tab === 'tickets' && !ops.editingTicketId && ops.tickets.length) ops.editingTicketId = ops.tickets[0].id; renderOps(); opsReload(); return; }
     if (el.dataset.opsTicketOpen) { ops.tab = 'tickets'; ops.ticketFilter = 'all'; ops.editingTicketId = el.dataset.opsTicketOpen; renderOps(); return; }
     if (el.dataset.opsTicket) { ops.editingTicketId = el.dataset.opsTicket; renderOps(); return; }
     if (el.dataset.opsTfilter) { ops.ticketFilter = el.dataset.opsTfilter; renderOps(); return; }
@@ -6215,6 +6234,16 @@
     const acc = btn.dataset.acc || '';
     if (!acc) { showToast('복사할 계좌번호가 없습니다.', 'error'); return; }
     copyText(acc, '입금 계좌번호가 복사되었습니다: ' + acc);
+  });
+
+  setInterval(function () {
+    if (appMode === 'cloud' && ui.tab === 'dashboard') refreshActiveNotices();
+  }, 12000);
+  window.addEventListener('focus', function () {
+    if (appMode === 'cloud' && ui.tab === 'dashboard') refreshActiveNotices();
+  });
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && appMode === 'cloud' && ui.tab === 'dashboard') refreshActiveNotices();
   });
 
   if (document.readyState === 'loading') {
