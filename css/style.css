@@ -322,6 +322,52 @@ input[type=number] { -moz-appearance: textfield; appearance: textfield; }
 .lease-cell span.dates { font-size: 12.5px; color: var(--text-2); }
 .actions-cell { white-space: nowrap; }
 .actions-cell .btn { margin-right: 3px; }
+
+/* ---------- 세입자 전체 선택 · 개별 체크 삭제 ---------- */
+.bulk-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 11px 16px; background: #f8fafd; border-bottom: 1px solid var(--line-2); }
+.bulk-check { font-weight: 800; color: var(--navy); }
+.bulk-count { font-size: 12.5px; color: var(--text-2); white-space: nowrap; }
+.bulk-count b { color: var(--blue-dark); font-weight: 800; }
+.bulk-spacer { flex: 1; }
+.bulk-confirm-list { display: block; margin: 8px 0; padding: 8px 10px; background: #f8fafd; border: 1px solid var(--line-2); border-radius: 9px; font-size: 12.5px; line-height: 1.65; }
+.tenant-check { width: 17px; height: 17px; accent-color: var(--blue); cursor: pointer; vertical-align: middle; margin: 0; }
+.tenant-table td, .tenant-table th { padding-left: 8px; padding-right: 8px; }
+.tenant-table .check-col { width: 36px; padding-left: 14px; padding-right: 4px; text-align: center; }
+.tenant-table td.bld-cell { padding-left: 10px; }
+.tenant-table td.actions-cell, .tenant-table th:last-child { padding-right: 12px; }
+.tenant-table .phone-cell { white-space: nowrap; font-size: 12.5px; }
+.tenant-table tbody tr.row-selected > td { background: #eef5ff; }
+.tenant-table tbody tr.row-selected:hover > td { background: #e8f1ff; }
+.tenant-cards { display: none; }
+.tenant-card { border-top: 1px solid var(--line-2); padding: 12px 14px; }
+.tenant-card:first-child { border-top: 0; }
+.tenant-card.row-selected { background: #f3f8ff; }
+.tenant-card.muted-row { opacity: .68; }
+.tc-top { display: flex; align-items: center; gap: 9px; }
+.tc-title { display: flex; align-items: baseline; gap: 6px; min-width: 0; flex: 1; }
+.tc-room { font-size: 15px; font-weight: 800; color: var(--navy); white-space: nowrap; }
+.tc-name { font-size: 13.5px; font-weight: 700; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tc-status { flex: 0 0 auto; white-space: nowrap; }
+.tc-bld { margin: 5px 0 8px 26px; font-size: 12px; color: var(--text-2); font-weight: 700; }
+.tc-bld .tc-addr { color: var(--muted); font-weight: 600; }
+.tc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 10px; margin-left: 26px; }
+.tc-grid > div { min-width: 0; }
+.tc-grid > div > span { display: block; font-size: 11px; font-weight: 700; color: var(--muted); }
+.tc-grid > div > b { display: inline-block; font-size: 12.5px; color: var(--text); font-weight: 700; word-break: break-all; }
+.tc-grid .tc-span2 { grid-column: 1 / -1; }
+.tc-lease b { white-space: nowrap; }
+.tc-actions { display: flex; gap: 6px; margin: 10px 0 0 26px; }
+.tc-actions .btn { flex: 1; padding: 7px 6px; }
+@media (max-width: 760px) {
+  .tenant-table-wrap { display: none; }
+  .tenant-cards { display: block; }
+}
+@media (max-width: 560px) {
+  .bulk-bar { padding: 10px 12px; gap: 8px; }
+  .bulk-spacer { display: none; }
+  .bulk-bar .btn.sm { padding: 6px 10px; }
+  .tenant-check { width: 19px; height: 19px; }
+}
 .muted-row td { opacity: 0.62; background: #fbfcfd; }
 .empty-big { padding: 54px 20px; text-align: center; }
 .empty-big .empty-ico { font-size: 40px; margin-bottom: 8px; }

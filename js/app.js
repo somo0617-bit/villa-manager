@@ -851,6 +851,7 @@
     tenantBuilding: 'all',
     tenantSearch: '',
     tenantShowMoved: false,
+    tenantSelected: {},
     billYm: currentYm(),
     billBuilding: 'all',
     excelTab: 'tenants',
@@ -936,7 +937,7 @@
 
   function resetUiForState() {
     ui.tab = 'dashboard';
-    ui.tenantBuilding = 'all'; ui.tenantSearch = ''; ui.tenantShowMoved = false;
+    ui.tenantBuilding = 'all'; ui.tenantSearch = ''; ui.tenantShowMoved = false; ui.tenantSelected = {};
     ui.billBuilding = state.buildings.length ? state.buildings[0].id : 'all';
     ui.billYm = currentYm();
   }
@@ -1807,6 +1808,7 @@
       view.innerHTML = renderDashboard();
     } else if (ui.tab === 'tenants') {
       view.innerHTML = renderTenants();
+      syncTenantSelectionUi();
     } else if (ui.tab === 'billing') {
       view.innerHTML = renderBilling();
     } else if (ui.tab === 'excel') {
@@ -2010,6 +2012,54 @@
       '<div class="card table-card"><div id="tenantTableWrap">' + renderTenantTableHTML() + '</div></div>';
   }
 
+  function tenantFilteredList() {
+    let list = state.tenants.filter(function (t) { return ui.tenantBuilding === 'all' || t.buildingId === ui.tenantBuilding; });
+    if (!ui.tenantShowMoved) list = list.filter(function (t) { return t.status !== '퇴실'; });
+    const q = String(ui.tenantSearch || '').trim().toLowerCase();
+    if (q) {
+      list = list.filter(function (t) {
+        return [t.room, t.name, t.phone, buildingName(t.buildingId), buildingAddress(t.buildingId)].some(function (v) {
+          return String(v || '').toLowerCase().indexOf(q) >= 0;
+        });
+      });
+    }
+    return sortedTenants(list);
+  }
+
+  function pruneTenantSelection(list) {
+    const keep = {};
+    (list || []).forEach(function (t) { if (ui.tenantSelected[t.id]) keep[t.id] = true; });
+    ui.tenantSelected = keep;
+  }
+
+  function syncTenantSelectionUi() {
+    if (!state || ui.tab !== 'tenants') return;
+    const list = tenantFilteredList();
+    const sel = list.filter(function (t) { return ui.tenantSelected[t.id]; }).length;
+    const total = list.length;
+    document.querySelectorAll('#view [data-tenant-select-all]').forEach(function (cb) {
+      cb.checked = total > 0 && sel === total;
+      cb.indeterminate = sel > 0 && sel < total;
+      cb.disabled = total === 0;
+    });
+    document.querySelectorAll('#view [data-tenant-check]').forEach(function (cb) {
+      cb.checked = !!ui.tenantSelected[cb.dataset.id];
+    });
+    const cnt = document.getElementById('tenantSelCount');
+    if (cnt) cnt.textContent = String(sel);
+    const tot = document.getElementById('tenantSelTotal');
+    if (tot) tot.textContent = String(total);
+    const delBtn = document.getElementById('tenantBulkDeleteBtn');
+    if (delBtn) {
+      delBtn.disabled = sel === 0;
+      delBtn.textContent = sel ? '선택 삭제 (' + sel + ')' : '선택 삭제';
+    }
+    document.querySelectorAll('#view [data-tenant-row], #view [data-tenant-card]').forEach(function (el) {
+      const id = el.dataset.tenantRow || el.dataset.tenantCard;
+      el.classList.toggle('row-selected', !!ui.tenantSelected[id]);
+    });
+  }
+
   function renderTenantTableHTML() {
     if (state.tenants.length === 0) {
       return '<div class="empty-big">' +
@@ -2022,29 +2072,34 @@
         '</div></div>';
     }
 
-    let list = state.tenants.filter(function (t) { return ui.tenantBuilding === 'all' || t.buildingId === ui.tenantBuilding; });
-    if (!ui.tenantShowMoved) list = list.filter(function (t) { return t.status !== '퇴실'; });
-    const q = String(ui.tenantSearch || '').trim().toLowerCase();
-    if (q) {
-      list = list.filter(function (t) {
-        return [t.room, t.name, t.phone, buildingName(t.buildingId), buildingAddress(t.buildingId)].some(function (v) {
-          return String(v || '').toLowerCase().indexOf(q) >= 0;
-        });
-      });
-    }
-    list = sortedTenants(list);
+    const q = String(ui.tenantSearch || '').trim();
+    const list = tenantFilteredList();
+    pruneTenantSelection(list);
 
     if (list.length === 0) {
       return '<div class="empty-big"><div class="empty-ico">🔍</div><h3>조건에 맞는 세대가 없습니다</h3><p>검색어나 건물 필터를 바꿔 보세요. 퇴실 세대는 ‘퇴실 세대 포함’을 켜야 보입니다.</p></div>';
     }
 
+    const selCount = list.filter(function (t) { return ui.tenantSelected[t.id]; }).length;
+    const allChecked = selCount > 0 && selCount === list.length;
+
+    const bulkBar = '<div class="bulk-bar" id="tenantBulkBar">' +
+      '<label class="check bulk-check"><input type="checkbox" data-tenant-select-all' + (allChecked ? ' checked' : '') + '> 전체 선택</label>' +
+      '<span class="bulk-count">선택 <b id="tenantSelCount">' + selCount + '</b> / <span id="tenantSelTotal">' + list.length + '</span>세대</span>' +
+      '<span class="bulk-spacer"></span>' +
+      '<button class="btn sm danger" type="button" id="tenantBulkDeleteBtn" data-action="delete-selected-tenants"' + (selCount ? '' : ' disabled') + '>' + (selCount ? '선택 삭제 (' + selCount + ')' : '선택 삭제') + '</button>' +
+    '</div>';
+
     const rows = list.map(function (t) {
       const moved = t.status === '퇴실';
-      return '<tr class="' + (moved ? 'muted-row' : '') + '" data-tenant-row="' + t.id + '">' +
+      const sel = !!ui.tenantSelected[t.id];
+      const checkLabel = buildingName(t.buildingId) + ' ' + t.room + '호 ' + t.name + ' 선택';
+      return '<tr class="' + (moved ? 'muted-row' : '') + (sel ? ' row-selected' : '') + '" data-tenant-row="' + t.id + '">' +
+        '<td class="check-col"><input type="checkbox" class="tenant-check" data-tenant-check data-id="' + t.id + '"' + (sel ? ' checked' : '') + ' aria-label="' + esc(checkLabel) + '"></td>' +
         '<td class="bld-cell">' + buildingCellHtml(t.buildingId) + '</td>' +
         '<td class="room-no">' + esc(t.room) + '호</td>' +
         '<td><b>' + esc(t.name) + '</b>' + (moved ? ' <span class="badge gray">퇴실</span>' : '') + '</td>' +
-        '<td>' + esc(t.phone || '-') + '</td>' +
+        '<td class="phone-cell">' + esc(t.phone || '-') + '</td>' +
         '<td class="num">' + won(t.deposit) + ' / ' + won(t.rent) + '</td>' +
         '<td class="num">' + won(t.baseFee) + '</td>' +
         '<td><div class="lease-cell"><span class="dates">' + esc(t.leaseStart || '-') + ' ~ ' + esc(t.leaseEnd || '-') + '</span>' + ddayBadgeHtml(t.leaseEnd) + '</div></td>' +
@@ -2057,16 +2112,83 @@
       '</tr>';
     }).join('');
 
-    return '<div class="table-wrap"><table class="data-table">' +
-      '<thead><tr><th>건물</th><th>호수</th><th>세입자</th><th>연락처</th><th class="num">보증금 / 월세</th><th class="num">기본관리비</th><th>계약기간</th><th>상태</th><th>관리</th></tr></thead>' +
+    const cards = list.map(function (t) {
+      const moved = t.status === '퇴실';
+      const sel = !!ui.tenantSelected[t.id];
+      const checkLabel = buildingName(t.buildingId) + ' ' + t.room + '호 ' + t.name + ' 선택';
+      return '<div class="tenant-card' + (moved ? ' muted-row' : '') + (sel ? ' row-selected' : '') + '" data-tenant-card="' + t.id + '">' +
+        '<div class="tc-top">' +
+          '<input type="checkbox" class="tenant-check" data-tenant-check data-id="' + t.id + '"' + (sel ? ' checked' : '') + ' aria-label="' + esc(checkLabel) + '">' +
+          '<div class="tc-title"><b class="tc-room">' + esc(t.room) + '호</b><span class="tc-name">' + esc(t.name) + '</span></div>' +
+          '<span class="tc-status">' + (moved ? '<span class="badge gray">퇴실</span>' : '<span class="badge green">입주</span>') + '</span>' +
+        '</div>' +
+        '<div class="tc-bld">' + esc(buildingName(t.buildingId)) + (buildingAddress(t.buildingId) ? ' <span class="tc-addr">' + esc(buildingAddress(t.buildingId)) + '</span>' : '') + '</div>' +
+        '<div class="tc-grid">' +
+          '<div><span>연락처</span><b>' + esc(t.phone || '-') + '</b></div>' +
+          '<div><span>기본관리비</span><b>' + won(t.baseFee) + '원</b></div>' +
+          '<div class="tc-span2"><span>보증금 / 월세</span><b>' + won(t.deposit) + ' / ' + won(t.rent) + '원</b></div>' +
+          '<div class="tc-span2 tc-lease"><span>계약기간</span><b>' + esc(t.leaseStart || '-') + ' ~ ' + esc(t.leaseEnd || '-') + '</b> ' + ddayBadgeHtml(t.leaseEnd) + '</div>' +
+        '</div>' +
+        '<div class="tc-actions">' +
+          '<button class="btn sm" data-action="edit-tenant" data-id="' + t.id + '">수정</button>' +
+          '<button class="btn sm ghost" data-action="moveout-tenant" data-id="' + t.id + '">' + (moved ? '복귀' : '퇴실') + '</button>' +
+          '<button class="btn sm danger-ghost" data-action="delete-tenant" data-id="' + t.id + '">삭제</button>' +
+        '</div>' +
+      '</div>';
+    }).join('');
+
+    return bulkBar +
+      '<div class="table-wrap tenant-table-wrap"><table class="data-table tenant-table">' +
+      '<thead><tr><th class="check-col"><input type="checkbox" class="tenant-check" data-tenant-select-all aria-label="전체 선택"' + (allChecked ? ' checked' : '') + '></th><th>건물</th><th>호수</th><th>세입자</th><th>연락처</th><th class="num">보증금 / 월세</th><th class="num">기본관리비</th><th>계약기간</th><th>상태</th><th>관리</th></tr></thead>' +
       '<tbody>' + rows + '</tbody></table></div>' +
+      '<div class="tenant-cards">' + cards + '</div>' +
       '<div class="billing-table-head"><span class="small muted">총 ' + list.length + '세대 표시' + (q ? ' (검색어: ' + esc(ui.tenantSearch) + ')' : '') + '</span>' +
       '<span class="small muted">보증금 / 월세 단위: 원</span></div>';
   }
 
   function updateTenantTable() {
     const wrap = document.getElementById('tenantTableWrap');
-    if (wrap) wrap.innerHTML = renderTenantTableHTML();
+    if (wrap) {
+      wrap.innerHTML = renderTenantTableHTML();
+      syncTenantSelectionUi();
+    }
+  }
+
+  function askDeleteSelectedTenants() {
+    const list = tenantFilteredList();
+    const targets = list.filter(function (t) { return ui.tenantSelected[t.id]; });
+    if (!targets.length) { showToast('삭제할 호실을 먼저 선택해 주세요.', 'error'); return; }
+    const byB = {};
+    targets.forEach(function (t) { (byB[t.buildingId] = byB[t.buildingId] || []).push(t); });
+    const parts = Object.keys(byB).map(function (bid) {
+      const arr = byB[bid];
+      const names = arr.length <= 6
+        ? ' (' + arr.map(function (t) { return esc(t.room) + '호 ' + esc(t.name); }).join(', ') + ')'
+        : ' (' + arr.slice(0, 6).map(function (t) { return esc(t.room) + '호 ' + esc(t.name); }).join(', ') + ' 외 ' + (arr.length - 6) + '세대)';
+      return '<b>' + esc(buildingName(bid)) + '</b> ' + arr.length + '세대' + names;
+    });
+    confirmModal({
+      title: '선택한 세입자 · 호실 삭제',
+      message: '선택한 <b>' + targets.length + '세대</b>를 삭제할까요?<br>' +
+        '<span class="bulk-confirm-list">' + parts.join('<br>') + '</span>' +
+        '이 세대들의 모든 월 청구 기록도 함께 삭제되며 되돌릴 수 없습니다.<br>' +
+        '<span class="muted">잠시 나간 세대라면 ‘퇴실’ 처리를 권장합니다.</span>',
+      okText: targets.length + '세대 삭제',
+      danger: true
+    }).then(function (ok) {
+      if (!ok) return;
+      const idMap = {};
+      targets.forEach(function (t) { idMap[t.id] = true; });
+      const before = state.tenants.length;
+      state.tenants = state.tenants.filter(function (x) { return !idMap[x.id]; });
+      const removed = before - state.tenants.length;
+      Object.keys(state.bills).forEach(function (k) {
+        if (idMap[k.split('|')[1]]) delete state.bills[k];
+      });
+      ui.tenantSelected = {};
+      save(); render();
+      showToast('세입자 ' + removed + '세대를 삭제했습니다.', 'success');
+    });
   }
 
   function openTenantModal(id) {
@@ -2154,6 +2276,7 @@
     }).then(function (ok) {
       if (!ok) return;
       state.tenants = state.tenants.filter(function (x) { return x.id !== id; });
+      delete ui.tenantSelected[id];
       Object.keys(state.bills).forEach(function (k) {
         if (k.split('|')[1] === id) delete state.bills[k];
       });
@@ -3651,6 +3774,7 @@
       ui.tab = 'tenants';
       ui.tenantBuilding = 'all';
       ui.tenantSearch = '';
+      ui.tenantSelected = {};
       render();
       showToast(added + '건 등록 완료' + (addedBuildings ? ' · 새 건물 ' + addedBuildings + '동' : '') + (skippedDup ? ' · 중복 ' + skippedDup + '건 건너뜀' : '') + (skippedErr ? ' · 오류 ' + skippedErr + '건 제외' : ''), 'success');
     };
@@ -4363,7 +4487,7 @@
       if (isCloud()) cloudReassignIds(state);
       cloudAttachMeta();
       save();
-      ui.tenantBuilding = 'all'; ui.tenantSearch = '';
+      ui.tenantBuilding = 'all'; ui.tenantSearch = ''; ui.tenantSelected = {};
       ui.billBuilding = state.buildings.length ? state.buildings[0].id : 'all';
       render();
       showToast('백업을 복원했습니다. (세입자 ' + state.tenants.length + '명)', 'success');
@@ -5066,7 +5190,7 @@
         state.settings.giroNo = keepSettings.giroNo || '';
       }
       ensureBillsForMonth(currentYm());
-      ui.tenantBuilding = 'all'; ui.tenantSearch = ''; ui.tenantShowMoved = false;
+      ui.tenantBuilding = 'all'; ui.tenantSearch = ''; ui.tenantShowMoved = false; ui.tenantSelected = {};
       ui.billBuilding = state.buildings.length ? state.buildings[0].id : 'all';
       ui.billYm = currentYm();
       save(); render();
@@ -5090,7 +5214,7 @@
       if (!ok) return;
       state = normalizeState({ settings: state.settings, buildings: [], tenants: [], bills: {}, allocations: {}, meta: {} });
       cloudAttachMeta();
-      ui.tenantBuilding = 'all'; ui.tenantSearch = ''; ui.tenantShowMoved = false;
+      ui.tenantBuilding = 'all'; ui.tenantSearch = ''; ui.tenantShowMoved = false; ui.tenantSelected = {};
       ui.billBuilding = 'all'; ui.billYm = currentYm();
       save(); render();
       showToast('모든 데이터를 초기화했습니다. 이제 내 데이터만으로 시작합니다.');
@@ -5946,6 +6070,7 @@
         switchTab('billing');
         break;
       case 'filter-building':
+        if (ui.tenantBuilding !== el.dataset.building) ui.tenantSelected = {};
         ui.tenantBuilding = el.dataset.building;
         render();
         break;
@@ -5957,6 +6082,13 @@
         break;
       case 'delete-tenant':
         askDeleteTenant(el.dataset.id);
+        break;
+      case 'delete-selected-tenants':
+        askDeleteSelectedTenants();
+        break;
+      case 'clear-tenant-selection':
+        ui.tenantSelected = {};
+        syncTenantSelectionUi();
         break;
       case 'moveout-tenant':
         toggleMoveout(el.dataset.id);
@@ -6121,6 +6253,20 @@
     if (el.id === 'showMoved') {
       ui.tenantShowMoved = !!el.checked;
       updateTenantTable();
+      return;
+    }
+    if (el.matches('[data-tenant-check]')) {
+      const id = el.dataset.id;
+      if (!id) return;
+      if (el.checked) ui.tenantSelected[id] = true; else delete ui.tenantSelected[id];
+      syncTenantSelectionUi();
+      return;
+    }
+    if (el.matches('[data-tenant-select-all]')) {
+      const list = tenantFilteredList();
+      if (el.checked) list.forEach(function (t) { ui.tenantSelected[t.id] = true; });
+      else list.forEach(function (t) { delete ui.tenantSelected[t.id]; });
+      syncTenantSelectionUi();
       return;
     }
     if (el.id === 'importFile' || el.id === 'billImportFile') return; // change handled by direct listener
