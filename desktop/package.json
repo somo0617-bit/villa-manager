@@ -10,7 +10,8 @@
   "scripts": {
     "start": "electron .",
     "build:win": "electron-builder --win nsis --x64 --publish never",
-    "pack:win": "electron-builder --win dir --x64 --publish never"
+    "pack:win": "electron-builder --win dir --x64 --publish never",
+    "dist:win": "electron-builder --win dir --x64 --publish never"
   },
   "devDependencies": {
     "electron": "31.7.7",
@@ -44,8 +45,7 @@
       ],
       "icon": "build/icon.ico",
       "artifactName": "VillaManager-Setup.${ext}",
-      "requestedExecutionLevel": "asInvoker",
-      "signAndEditExecutable": false
+      "requestedExecutionLevel": "asInvoker"
     },
     "nsis": {
       "oneClick": false,
