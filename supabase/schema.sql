@@ -350,8 +350,8 @@ alter table public.companies add column if not exists remote_support_enabled boo
 alter table public.companies add column if not exists contact_phone text not null default '';
 alter table public.companies add column if not exists admin_memo text not null default '';
 
-update public.companies set expires_at = now() + interval '14 days' where expires_at is null;
-alter table public.companies alter column expires_at set default (now() + interval '14 days');
+update public.companies set expires_at = now() + interval '1 day' where expires_at is null;
+alter table public.companies alter column expires_at set default (now() + interval '1 day');
 alter table public.companies alter column expires_at set not null;
 
 do $$

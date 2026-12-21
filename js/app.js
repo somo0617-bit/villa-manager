@@ -1008,7 +1008,7 @@
         field('authPassword', '비밀번호 * (6자 이상)', 'password', '6자 이상', 'new-password') +
         field('authPassword2', '비밀번호 확인 *', 'password', '다시 입력', 'new-password');
       btnText = '🚀 새 업체 시작하기';
-      hint = '업체를 새로 만들면 빈 업체 공간이 열리고 내가 대표가 됩니다. 직원은 업체 설정에 표시된 8자리 초대 코드로 합류합니다.';
+      hint = '업체를 새로 만들면 1일(24시간) 무료 체험이 시작되고, 빈 업체 공간이 열리며 내가 대표가 됩니다. 직원은 업체 설정에 표시된 8자리 초대 코드로 합류합니다.';
     } else {
       fields = field('authCode', '직원 초대 코드 * (8자리)', 'text', '예: 1A2B3C4D', 'off', ' maxlength="12" style="text-transform:uppercase;letter-spacing:.12em;font-weight:800"') +
         field('authEmail', '이메일 *', 'email', 'company@example.com', 'username') +
