@@ -14,7 +14,8 @@
   },
   "devDependencies": {
     "electron": "31.7.7",
-    "electron-builder": "25.1.8"
+    "electron-builder": "25.1.8",
+    "resedit": "^2.0.3"
   },
   "build": {
     "appId": "kr.jiuda.villamanager",
@@ -43,7 +44,8 @@
       ],
       "icon": "build/icon.ico",
       "artifactName": "VillaManager-Setup.${ext}",
-      "requestedExecutionLevel": "asInvoker"
+      "requestedExecutionLevel": "asInvoker",
+      "signAndEditExecutable": false
     },
     "nsis": {
       "oneClick": false,
