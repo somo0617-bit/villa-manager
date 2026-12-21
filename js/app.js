@@ -1066,7 +1066,7 @@
             '</div>' +
           '</section>' +
         '</main>' +
-        '<footer class="landing-foot">빌라매니저 — 다가구 주택관리 &amp; 스마트 고지서 · 정식 클라우드판<a class="landing-ops-link" href="?admin=1">🛠️ 운영자 콘솔</a></footer>' +
+        '<footer class="landing-foot">빌라매니저 — 다가구 주택관리 &amp; 스마트 고지서 · 정식 클라우드판<a class="landing-pc-link" href="https://github.com/somo0617-bit/villa-manager/releases/latest" target="_blank" rel="noopener">💻 Windows PC 설치판 다운로드</a><a class="landing-ops-link" href="?admin=1">🛠️ 운영자 콘솔</a></footer>' +
       '</div>';
 
     lr.querySelectorAll('[data-auth-tab]').forEach(function (b) {

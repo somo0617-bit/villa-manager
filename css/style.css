@@ -1018,6 +1018,8 @@ body.tenant-mode { background: linear-gradient(180deg, #eaf0fa 0%, #f4f7fc 300px
    v3 — 고객센터 · 원격지원 · 운영자 콘솔
    ============================================================ */
 .landing-ops-link { color: #b9cbea; text-decoration: underline; text-underline-offset: 2px; margin-left: 6px; }
+.landing-pc-link { color: #b9cbea; text-decoration: underline; text-underline-offset: 2px; margin-left: 6px; }
+.landing-pc-link:hover, .landing-ops-link:hover { color: #ffffff; }
 .badge.purple, .pill.purple { background: #f0e9ff; color: #5b21b6; }
 
 /* ---------- 전체 공지 배너 (업체 대시보드 상단) ---------- */

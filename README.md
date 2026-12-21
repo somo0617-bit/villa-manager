@@ -11,6 +11,35 @@
 - **데모 체험 모드**: 로그인 없이 기존 `(주)한빛주택관리` 가상 샘플 데이터로 1클릭 체험(영업 시연용). 이 모드의 데이터는 브라우저 `localStorage`에만 저장됩니다.
 - 스마트 고지서 링크: `?bill=...` 파라미터 안에 고지서 내용을 압축(deflate + Base64URL)해 담아, **서버 없이** 세입자 폰에서 바로 열립니다.
 
+## Windows PC 설치판 (데스크톱 앱)
+
+업체 PC에 설치해서 쓰는 **Windows 10/11 64비트용 설치 프로그램(`VillaManager-Setup.exe`)**을 제공합니다.
+
+- 공개 다운로드: https://github.com/somo0617-bit/villa-manager/releases/latest (`desktop-v1.0.0` 릴리스의 `VillaManager-Setup.exe`)
+- 웹앱 진입 화면 하단의 「💻 Windows PC 설치판 다운로드」 링크로도 내려받을 수 있습니다.
+- 설치하면 `%LOCALAPPDATA%\Programs\빌라매니저`에 설치되고, **바탕화면·시작 메뉴 바로가기**가 만들어지며, **설정 > 앱(프로그램 추가/제거)** 에 등록되어 정상 삭제(제거)할 수 있습니다.
+- 실행하면 주소창·GitHub 주소가 보이지 않는 **전용 프로그램 창**(타이틀 `빌라매니저 — 다가구 주택관리 솔루션`, 전용 파란 집 아이콘, 메뉴바 숨김)으로 열립니다.
+- Electron 앱은 최신 웹앱(`https://somo0617-bit.github.io/villa-manager/`)을 실시간으로 불러오므로, 세입자·호실·건물 관리, 다중 엑셀·표 붙여넣기 자가이관, 스마트 고지서, 영수증·지로 OCR, 28쪽 사용 매뉴얼, 1일 무료 체험, 직원 초대 코드, 클라우드 로그인·고객센터·원격지원, 운영자 콘솔 경로(`?admin=1`)까지 웹앱과 **100% 동일하게** 동작하고 추후 기능 업데이트·공지가 PC 설치판에도 즉시 반영됩니다.
+  - `window.open`/새 탭(스마트 고지서 링크 열기·매뉴얼 새 창 보기)은 앱 전용 자식 창으로 열리고, 외부 링크는 기본 브라우저로 연결됩니다.
+  - 인쇄·PDF 저장, 고지서 PNG 저장·백업 파일·매뉴얼 PDF 다운로드(저장 대화상자 + 완료 알림), 파일 업로드(엑셀·영수증 사진)가 창 안에서 그대로 동작합니다.
+  - 오프라인/연결 실패 시 내장 안내 화면을 보여 주고 연결되면 다시 불러옵니다. F5 새로고침, 우클릭 복사·붙여넣기 메뉴 지원.
+  - 앱 소스/UI에는 운영자 계정·비밀번호 등 운영자 콘솔 정보가 전혀 들어 있지 않습니다.
+
+### 데스크톱 앱 소스와 빌드 (`desktop/`)
+
+| 파일 | 설명 |
+|---|---|
+| `desktop/main.js` | Electron 메인 프로세스 — 전용 창·타이틀·아이콘, `window.open`/다운로드/인쇄/업로드 처리, 탐색 제한, 오프라인 안내 |
+| `desktop/offline.html` | 연결 실패 시 내장 안내 화면 |
+| `desktop/build/icon.ico` · `icon.png` | 전용 파란 집 아이콘(16~256px) — 앱 실행파일·설치 마법사·바로가기 공통 |
+| `desktop/build/license_ko.txt` | 설치 마법사 사용 약관(국문) |
+| `desktop/scripts/installer.nsi` | NSIS 설치 마법사 스크립트(바탕화면·시작메뉴 바로가기, 제거 등록/언인스톨) |
+| `desktop/scripts/patch-exe.mjs` | 순수 JS(resedit)로 실행파일 아이콘·버전 정보 패치 (Linux에서 wine 없이 로컬 빌드용) |
+| `.github/workflows/build-windows-installer.yml` | GitHub Actions(`windows-latest`) — `desktop/` 변경 시 NSIS 설치 파일을 빌드해 `desktop-v1.0.0` Release·아티팩트로 배포 |
+
+- **Windows 공식 빌드(자동)**: `desktop/**` 또는 워크플로우 파일을 `main`에 푸시하면 GitHub Actions가 `npm ci` → `electron-builder --win nsis --x64` 로 빌드해 Release에 `VillaManager-Setup.exe`를 올립니다.
+- **Linux에서 로컬 빌드(참고)**: `npm install` 후 `npx electron-builder --win dir --x64` → `node scripts/patch-exe.mjs "dist/win-unpacked/빌라매니저.exe"` → (한국어 외 locale 정리) → `makensis scripts/installer.nsi` (electron-builder 캐시의 makensis 사용, `TMPDIR`을 디스크 경로로 지정).
+
 ## 주요 기능
 
 1. **진입 화면 · 업체별 로그인 (정식 클라우드판)**
