@@ -5339,9 +5339,25 @@
     '</div></div>';
   }
 
+  /* 고객센터 상단 — 사용 매뉴얼 PDF 다운로드 배너 (데모 체험·클라우드 정식판 공통) */
+  function manualDownloadBannerHtml() {
+    return '<div class="manual-banner" id="manualBanner">' +
+      '<div class="manual-banner-info">' +
+        '<div class="manual-banner-ico" aria-hidden="true">📘</div>' +
+        '<div><b>빌라매니저 사용 매뉴얼 (PDF)</b>' +
+        '<p>도입 첫날 준비부터 세입자 이관 · 관리비 정산 · 스마트 고지서 · 고객센터까지 28쪽 전체 안내서입니다. 내려받아 보관하거나 인쇄해 두세요.</p></div>' +
+      '</div>' +
+      '<div class="manual-banner-actions">' +
+        '<a class="btn primary manual-download-btn" href="assets/villa-manager-manual.pdf" download="빌라매니저_사용매뉴얼.pdf" type="application/pdf">📘 사용 매뉴얼 (PDF) 다운로드</a>' +
+        '<a class="manual-open-link" href="assets/villa-manager-manual.pdf" target="_blank" rel="noopener">새 탭에서 열기</a>' +
+      '</div>' +
+    '</div>';
+  }
+
   function renderSupport() {
     if (!isCloud()) {
       return '<div class="page-head"><div><h2>고객센터 · 원격지원</h2><p class="sub">문의 접수와 원격지원 허용은 클라우드 정식판(업체 로그인)에서 이용할 수 있습니다.</p></div></div>' +
+        manualDownloadBannerHtml() +
         '<div class="card empty-card"><div class="empty-ico">💬</div><h3>클라우드 정식판 전용 기능입니다</h3>' +
         '<p>지금은 데모 체험 모드입니다. 업체 계정으로 로그인하면 문의 접수 · 운영자 답변 확인 · 원격지원 허용을 사용할 수 있습니다.</p>' +
         '<button type="button" class="btn primary" data-action="go-cloud-login">☁️ 정식판 로그인 화면으로</button></div>';
@@ -5360,6 +5376,7 @@
         '<div><h2>고객센터 · 원격지원</h2><p class="sub">이용 중 불편한 점을 접수하면 운영자가 답변합니다. 운영자에게 데이터 점검을 허용할 때만 아래 원격지원 스위치를 켜 주세요.</p></div>' +
         '<div class="head-actions"><span class="badge ' + (status === 'active' ? 'green' : status === 'suspended' ? 'amber' : 'red') + '">' + esc(COMPANY_STATUS_LABEL[status] || status) + '</span></div>' +
       '</div>' +
+      manualDownloadBannerHtml() +
       '<div class="support-grid">' +
         '<div class="support-col">' +
           '<div class="card">' +
