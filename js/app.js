@@ -62,6 +62,23 @@
 
   const STATUS_LABEL = { unpaid: '미납', paid: '완납', partial: '부분납' };
 
+  /* ---------- 문자 · 알림톡 발송 (시연 모드 + 실발송 연동 구조) ---------- */
+  const SEND_CHANNEL_LABEL = {
+    alimtalk: '카카오 알림톡 우선 (실패 시 문자 대체)',
+    lms: '장문 문자 (LMS)',
+    sms: '단문 문자 (SMS)'
+  };
+  const SEND_CHANNEL_SHORT = { alimtalk: '알림톡 우선', lms: 'LMS', sms: 'SMS' };
+  // 건당 참고 실비 (발송 대행사 충전 기준 · 실제 요금은 대행사·요금제에 따라 다름)
+  const SEND_CHANNEL_COST = { alimtalk: 8, lms: 30, sms: 20 };
+  const SEND_CHANNEL_COST_NOTE = '알림톡 약 8원/건 · LMS 약 30원/건 · SMS 약 20원/건 (발송 대행사 충전 기준 참고)';
+  const SEND_STATUS_LABEL = { unsent: '미발송', sent: '발송완료', demo: '시연발송', fail: '실패' };
+  const SEND_STATUS_CLASS = { unsent: 'gray', sent: 'green', demo: 'blue', fail: 'red' };
+  const SEND_LOG_STATUS_LABEL = { success: '성공', demo: '시연', fail: '실패' };
+  const SEND_LOG_STATUS_CLASS = { success: 'green', demo: 'blue', fail: 'red' };
+  const SEND_LOG_LIMIT = 300;
+  const SEND_AGENCY_LABEL = { solapi: '솔라피(Solapi)', aligo: '알리고(Aligo)' };
+
   const FIELD_LIST = [
     { key: 'building', label: '건물명' },
     { key: 'address', label: '주소 (건물 주소)' },
@@ -904,6 +921,7 @@
     tenantSelected: {},
     billYm: currentYm(),
     billBuilding: 'all',
+    billSelected: {},
     excelTab: 'tenants',
     excelImportSrc: 'file',
     excelPasteText: ''
@@ -990,6 +1008,7 @@
     ui.tenantBuilding = 'all'; ui.tenantSearch = ''; ui.tenantShowMoved = false; ui.tenantSelected = {};
     ui.billBuilding = state.buildings.length ? state.buildings[0].id : 'all';
     ui.billYm = currentYm();
+    ui.billSelected = {};
   }
 
   /* ---------- 데모 체험 모드 (로그인 없이 · localStorage) ---------- */
@@ -1361,7 +1380,7 @@
       sb.from('tenants').select('*').eq('company_id', cid),
       sb.from('bills').select('*').eq('company_id', cid),
       sb.from('allocations').select('*').eq('company_id', cid),
-      sb.from('settings_meta').select('*').eq('company_id', cid).in('key', ['settings', 'usage'])
+      sb.from('settings_meta').select('*').eq('company_id', cid).in('key', ['settings', 'usage', 'send_config', 'send_logs'])
     ]);
     for (let i = 0; i < res.length; i++) { if (res[i] && res[i].error) throw res[i].error; }
     if (seq !== cloud.pullSeq) return false;
@@ -1371,6 +1390,12 @@
     const extra = ((res[5].data || []).find(function (m) { return m.key === 'settings'; }) || {}).value || {};
     // 수도량·전기사용량은 설비 변경 없이 settings_meta(key='usage') JSON에 저장됩니다.
     const usageMap = ((res[5].data || []).find(function (m) { return m.key === 'usage'; }) || {}).value || {};
+    // 문자·알림톡 발송 설정/이력도 기존 settings_meta 테이블에 key='send_config' · key='send_logs'로 저장됩니다.
+    const sendCfgRow = (res[5].data || []).find(function (m) { return m.key === 'send_config'; });
+    const sendLogsRow = (res[5].data || []).find(function (m) { return m.key === 'send_logs'; });
+    const pullMeta = {};
+    if (sendCfgRow && sendCfgRow.value && typeof sendCfgRow.value === 'object' && !Array.isArray(sendCfgRow.value)) pullMeta.sendConfig = normalizeSendConfig(sendCfgRow.value);
+    if (sendLogsRow && Array.isArray(sendLogsRow.value)) pullMeta.sendLogs = sendLogsRow.value.slice(-SEND_LOG_LIMIT);
     const settings = {
       companyName: co.name || '',
       contact: co.phone || '',
@@ -1413,7 +1438,7 @@
         appliedAt: a.applied_at || '', units: Number(a.units) || 0
       };
     });
-    state = normalizeState({ settings: settings, buildings: buildings, tenants: tenants, bills: bills, allocations: allocations, meta: {} });
+    state = normalizeState({ settings: settings, buildings: buildings, tenants: tenants, bills: bills, allocations: allocations, meta: pullMeta });
     cloudAttachMeta();
     cloud.lastSynced = cloudSnapshot(state);
     cloud.status = 'synced';
@@ -1442,7 +1467,7 @@
   /* 현재 로컬 상태를 DB 행 스냅샷(문자열 해시 역할)으로 변환 */
   function cloudSnapshot(st) {
     const cid = cloud.companyId;
-    const snap = { companies: '', settings: '', buildings: {}, tenants: {}, bills: {}, allocations: {}, usage: '' };
+    const snap = { companies: '', settings: '', buildings: {}, tenants: {}, bills: {}, allocations: {}, usage: '', sendConfig: '', sendLogs: '' };
     if (!st) return snap;
     snap.companies = JSON.stringify({
       name: st.settings.companyName || '', phone: st.settings.contact || '',
@@ -1503,6 +1528,10 @@
       usageSnap[k] = { w: wu, e: eu };
     });
     snap.usage = JSON.stringify(usageSnap);
+    // 문자·알림톡 발송 설정/이력 — settings_meta(key='send_config' / 'send_logs') JSON
+    snap.sendConfig = JSON.stringify(normalizeSendConfig(st.meta && st.meta.sendConfig));
+    const sendLogs = (st.meta && Array.isArray(st.meta.sendLogs)) ? st.meta.sendLogs.slice(-SEND_LOG_LIMIT) : [];
+    snap.sendLogs = JSON.stringify(sendLogs);
     return snap;
   }
 
@@ -1568,7 +1597,7 @@
   async function cloudSyncPass() {
     const cid = cloud.companyId;
     const now = cloudSnapshot(state);
-    const prev = cloud.lastSynced || { companies: '', settings: '', buildings: {}, tenants: {}, bills: {}, allocations: {}, usage: '' };
+    const prev = cloud.lastSynced || { companies: '', settings: '', buildings: {}, tenants: {}, bills: {}, allocations: {}, usage: '', sendConfig: '', sendLogs: '' };
 
     // 1) 삭제 (하위 → 상위)
     const delBillKeys = Object.keys(prev.bills).filter(function (k) { return !(k in now.bills); });
@@ -1628,6 +1657,14 @@
     }
     if (prev.usage !== now.usage) {
       const r = await sb.from('settings_meta').upsert({ company_id: cid, key: 'usage', value: JSON.parse(now.usage) }, { onConflict: 'company_id,key' });
+      if (r.error) throw r.error;
+    }
+    if (prev.sendConfig !== now.sendConfig) {
+      const r = await sb.from('settings_meta').upsert({ company_id: cid, key: 'send_config', value: JSON.parse(now.sendConfig) }, { onConflict: 'company_id,key' });
+      if (r.error) throw r.error;
+    }
+    if (prev.sendLogs !== now.sendLogs) {
+      const r = await sb.from('settings_meta').upsert({ company_id: cid, key: 'send_logs', value: JSON.parse(now.sendLogs) }, { onConflict: 'company_id,key' });
       if (r.error) throw r.error;
     }
     cloud.lastOwnWriteAt = Date.now();
@@ -1880,6 +1917,7 @@
       syncTenantSelectionUi();
     } else if (ui.tab === 'billing') {
       view.innerHTML = renderBilling();
+      syncBillSelectionUi();
     } else if (ui.tab === 'excel') {
       renderExcelTab();
     } else if (ui.tab === 'support') {
@@ -2456,6 +2494,145 @@
   }
 
   /* ============================================================
+     9-B. 문자 · 알림톡 발송 (시연 모드 · 발송 이력 · 실발송 연동 설정)
+     - 설정/이력은 state.meta.sendConfig · state.meta.sendLogs 에 보관합니다.
+       · 데모 모드: localStorage(state) 안에 저장
+       · 클라우드 모드: 기존 settings_meta(key='send_config' · key='send_logs') JSON으로 동기화 (DB 스키마 변경 없음)
+     - 실발송은 브라우저에서 대행사 API를 직접 부르지 않고 Supabase Edge Function(send-bills)을 거칩니다.
+       (API 키는 발송 요청 본문에 담지 않습니다)
+     ============================================================ */
+  function normalizeSendConfig(c) {
+    const d = (c && typeof c === 'object') ? c : {};
+    return {
+      agency: d.agency === 'aligo' ? 'aligo' : 'solapi',
+      senderNo: String(d.senderNo == null ? '' : d.senderNo).trim(),
+      apiKey: String(d.apiKey == null ? '' : d.apiKey),
+      apiSecret: String(d.apiSecret == null ? '' : d.apiSecret),
+      channel: (d.channel === 'lms' || d.channel === 'sms') ? d.channel : 'alimtalk',
+      templateId: String(d.templateId == null ? '' : d.templateId).trim(),
+      kakaoPfId: String(d.kakaoPfId == null ? '' : d.kakaoPfId).trim(),
+      mode: d.mode === 'live' ? 'live' : 'demo',
+      edgeUrl: String(d.edgeUrl == null ? '' : d.edgeUrl).trim()
+    };
+  }
+  function sendConfigOf() { return normalizeSendConfig(state && state.meta ? state.meta.sendConfig : null); }
+  function isLiveSendConfig(cfg) { return !!cfg && cfg.mode === 'live' && /^https:\/\//i.test(cfg.edgeUrl || ''); }
+  function sendLogsOf() { return (state && state.meta && Array.isArray(state.meta.sendLogs)) ? state.meta.sendLogs : []; }
+  function appendSendLog(entry) {
+    if (!state.meta) state.meta = {};
+    const logs = sendLogsOf().concat([entry]);
+    state.meta.sendLogs = logs.slice(-SEND_LOG_LIMIT);
+    save();
+  }
+  function latestSendMap(ym) {
+    const map = {};
+    sendLogsOf().forEach(function (l) { if (l && l.ym === ym && l.tid) map[l.tid] = l; });
+    return map;
+  }
+  function sendStatusOf(ym, tid) {
+    const logs = sendLogsOf();
+    for (let i = logs.length - 1; i >= 0; i--) {
+      const l = logs[i];
+      if (l && l.ym === ym && l.tid === tid) return l.status === 'success' ? 'sent' : l.status === 'demo' ? 'demo' : 'fail';
+    }
+    return 'unsent';
+  }
+  function fmtDateTime(iso) {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+  function fmtShortDateTime(iso) {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    return pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+  function sendBadgeHtml(tid, log) {
+    const st = log ? (log.status === 'success' ? 'sent' : log.status === 'demo' ? 'demo' : 'fail') : 'unsent';
+    let title = '아직 발송하지 않았습니다.';
+    if (log) {
+      title = fmtDateTime(log.at) + ' · ' + (SEND_CHANNEL_LABEL[log.channel] || log.channel || '-') + ' · '
+        + (log.mode === 'demo' ? '시연 모드' : (SEND_LOG_STATUS_LABEL[log.status] || log.status))
+        + (log.error ? ' · ' + log.error : '');
+    }
+    return '<span class="badge send-badge ' + SEND_STATUS_CLASS[st] + '" data-send-badge data-tid="' + esc(tid) + '" data-status="' + st + '" title="' + esc(title) + '">' + SEND_STATUS_LABEL[st] + '</span>';
+  }
+  function phoneDigits(v) { return String(v == null ? '' : v).replace(/[^\d]/g, ''); }
+  function smsByteLen(s) {
+    let n = 0;
+    const str = String(s == null ? '' : s);
+    for (let i = 0; i < str.length; i++) n += (str.charCodeAt(i) > 127 ? 2 : 1);
+    return n;
+  }
+  function buildSmsHref(phone, message) {
+    const digits = phoneDigits(phone);
+    if (!digits) return '';
+    return 'sms:' + digits + '?body=' + encodeURIComponent(String(message || ''));
+  }
+  function buildBillSendMessage(tenant, ym) { return buildBillMessage(buildBillPayload(tenant, ym)); }
+  function sendConfigStatusInfo(cfg) {
+    const c = cfg || sendConfigOf();
+    const live = isLiveSendConfig(c);
+    if (!live) {
+      if (c.mode === 'live') {
+        return { live: false, ok: false, modeLabel: '🧪 시연 모드 (실제 발송 안 됨)', text: '실발송 모드를 선택했지만 Edge Function URL(https://…)이 비어 있어 시연 모드로 동작합니다.' };
+      }
+      return { live: false, ok: true, modeLabel: '🧪 시연 모드 (실제 발송 안 됨)', text: '실제 문자·알림톡은 발송되지 않으며, 발송 이력에 "시연"으로 기록됩니다.' };
+    }
+    const missing = [];
+    if (!c.senderNo) missing.push('발신번호');
+    if (!c.apiKey) missing.push('API Key / User ID');
+    if (!c.apiSecret) missing.push('API Secret / API Key');
+    if (missing.length) {
+      return { live: true, ok: false, modeLabel: '📤 실발송 모드', text: '실발송 설정에 ' + missing.join(' · ') + ' 입력이 필요합니다. (미입력 시 실발송이 실패합니다.)' };
+    }
+    return { live: true, ok: true, modeLabel: '📤 실발송 모드', text: '실발송 연동 준비됨 — ' + SEND_AGENCY_LABEL[c.agency] + ' · Edge Function(' + c.edgeUrl + ') 경유로 발송합니다.' };
+  }
+  function sendEstimateHtml(channel, live, count) {
+    const unit = SEND_CHANNEL_COST[channel] || 0;
+    if (!live) {
+      return '🧪 <b>시연 모드</b> · 실제 과금 없음<br><span class="muted">참고 실비: ' + SEND_CHANNEL_COST_NOTE + '</span>';
+    }
+    return '📤 예상 실비: <b>약 ' + won(unit * count) + '원</b> (' + count + '세대 × 약 ' + unit + '원/건)<br><span class="muted">' + SEND_CHANNEL_COST_NOTE + '</span>';
+  }
+  function syncBillSelectionUi() {
+    if (!state || ui.tab !== 'billing') return;
+    const rows = billingRows(ui.billYm, ui.billBuilding);
+    const visible = {};
+    rows.forEach(function (r) { visible[r.tenant.id] = true; });
+    Object.keys(ui.billSelected).forEach(function (id) { if (!visible[id]) delete ui.billSelected[id]; });
+    const sel = rows.filter(function (r) { return ui.billSelected[r.tenant.id]; });
+    const total = rows.length;
+    document.querySelectorAll('#view [data-bill-select-all]').forEach(function (cb) {
+      cb.checked = total > 0 && sel.length === total;
+      cb.indeterminate = sel.length > 0 && sel.length < total;
+      cb.disabled = total === 0;
+    });
+    document.querySelectorAll('#view [data-bill-check]').forEach(function (cb) {
+      cb.checked = !!ui.billSelected[cb.dataset.id];
+    });
+    document.querySelectorAll('#view [data-bill-row], #view [data-bill-card]').forEach(function (el) {
+      const id = el.dataset.billRow || el.dataset.billCard;
+      el.classList.toggle('row-selected', !!ui.billSelected[id]);
+    });
+    const cnt = document.getElementById('billSelCount');
+    if (cnt) cnt.textContent = String(sel.length);
+    const btn = document.getElementById('billBulkSendBtn');
+    if (btn) {
+      btn.disabled = sel.length === 0;
+      const c = document.getElementById('billSendBtnCount');
+      if (c) c.textContent = String(sel.length);
+    }
+    const clr = document.getElementById('billSelClearBtn');
+    if (clr) clr.hidden = sel.length === 0;
+    const hint = document.getElementById('billSelHint');
+    if (hint) {
+      const noPhone = sel.filter(function (r) { return !phoneDigits(r.tenant.phone); }).length;
+      hint.textContent = (sel.length && noPhone) ? ('연락처 없음 ' + noPhone + '세대 자동 제외') : '';
+    }
+  }
+
+  /* ============================================================
      10. 관리비 정산 · 수납
      ============================================================ */
   function allocTargets(ym, bid) {
@@ -2549,15 +2726,31 @@
         grand += billTotal(r.bill);
       });
 
+      const sendMap = latestSendMap(ym);
+      const sendCfg = sendConfigOf();
+      const sendInfo = sendConfigStatusInfo(sendCfg);
+      const sendStat = { sent: 0, demo: 0, fail: 0, unsent: 0 };
+      rows.forEach(function (r) {
+        const lg = sendMap[r.tenant.id];
+        const sst = lg ? (lg.status === 'success' ? 'sent' : lg.status === 'demo' ? 'demo' : 'fail') : 'unsent';
+        sendStat[sst] += 1;
+      });
+      const selCount = rows.filter(function (r) { return ui.billSelected[r.tenant.id]; }).length;
+
       const body = rows.map(function (r) {
         const t = r.tenant, b = r.bill;
         const tot = billTotal(b);
         const moved = t.status === '퇴실';
         const st = (b.status === 'paid' || b.status === 'partial') ? b.status : 'unpaid';
-        return '<tr data-tid="' + t.id + '" class="' + (moved ? 'muted-row' : '') + '">' +
+        const sel = !!ui.billSelected[t.id];
+        const slog = sendMap[t.id] || null;
+        const hasPhone = !!phoneDigits(t.phone);
+        const checkLabel = buildingName(t.buildingId) + ' ' + t.room + '호 ' + t.name + ' 발송 선택';
+        return '<tr data-tid="' + t.id + '" data-bill-row="' + t.id + '" class="' + (moved ? 'muted-row' : '') + (sel ? ' row-selected' : '') + '">' +
+          '<td class="check-col"><input type="checkbox" class="tenant-check" data-bill-check data-id="' + t.id + '"' + (sel ? ' checked' : '') + ' aria-label="' + esc(checkLabel) + '"></td>' +
           (showBld ? '<td class="bld-cell">' + buildingCellHtml(t.buildingId) + '</td>' : '') +
           '<td class="room-no">' + esc(t.room) + '호</td>' +
-          '<td><b>' + esc(t.name) + '</b>' + (moved ? ' <span class="badge gray">퇴실</span>' : '') + '<div data-usage-mini>' + usageMiniHtml(b) + '</div></td>' +
+          '<td><b>' + esc(t.name) + '</b>' + (moved ? ' <span class="badge gray">퇴실</span>' : '') + (hasPhone ? '' : ' <span class="badge amber" title="연락처가 없어 발송 대상에서 자동 제외됩니다">연락처 없음</span>') + '<div data-usage-mini>' + usageMiniHtml(b) + '</div></td>' +
           ITEMS.map(function (it) {
             return '<td class="num"><input type="number" class="money-input" data-bill-item data-tid="' + t.id + '" data-item="' + it.key + '" min="0" step="1000" value="' + Math.max(0, Number(b.items[it.key]) || 0) + '" aria-label="' + esc(t.name) + ' ' + it.label + '"></td>';
           }).join('') +
@@ -2568,27 +2761,77 @@
               ? '<div class="partial-wrap"><input type="number" class="money-input paid-input" data-bill-paid data-tid="' + t.id + '" min="0" max="' + tot + '" step="1000" value="' + Math.max(0, Number(b.paid) || 0) + '" aria-label="' + esc(t.name) + ' 부분납 금액"><span>원 납부</span></div>'
               : '') +
           '</td>' +
+          '<td class="send-cell" data-send-cell data-tid="' + t.id + '">' + sendBadgeHtml(t.id, slog) + (slog ? '<span class="send-when">' + esc(fmtShortDateTime(slog.at)) + '</span>' : '') + '</td>' +
           '<td class="action-cell actions-cell">' +
             '<button type="button" class="btn sm primary" data-action="preview-bill" data-tid="' + t.id + '" data-ym="' + ym + '">고지서</button>' +
+            '<button type="button" class="btn sm" data-action="send-one" data-tid="' + t.id + '" title="이 세대에 바로 발송">📤 발송</button>' +
             '<button type="button" class="btn sm ghost" data-action="copy-link" data-tid="' + t.id + '" data-ym="' + ym + '">링크 복사</button>' +
           '</td>' +
         '</tr>';
       }).join('');
+
+      const cards = rows.map(function (r) {
+        const t = r.tenant, b = r.bill;
+        const tot = billTotal(b);
+        const moved = t.status === '퇴실';
+        const st = (b.status === 'paid' || b.status === 'partial') ? b.status : 'unpaid';
+        const sel = !!ui.billSelected[t.id];
+        const slog = sendMap[t.id] || null;
+        const hasPhone = !!phoneDigits(t.phone);
+        const checkLabel = buildingName(t.buildingId) + ' ' + t.room + '호 ' + t.name + ' 발송 선택';
+        const useParts = [];
+        const wu = usageVal(b.waterUsage), eu = usageVal(b.elecUsage);
+        if (wu != null) useParts.push('수도 ' + fmtUsage(wu) + '㎥');
+        if (eu != null) useParts.push('전기 ' + fmtUsage(eu) + 'kWh');
+        return '<div class="bill-mcard' + (moved ? ' muted-row' : '') + (sel ? ' row-selected' : '') + '" data-bill-card="' + t.id + '">' +
+          '<div class="bmc-top">' +
+            '<input type="checkbox" class="tenant-check" data-bill-check data-id="' + t.id + '"' + (sel ? ' checked' : '') + ' aria-label="' + esc(checkLabel) + '">' +
+            '<div class="bmc-title"><b class="bmc-room">' + esc(t.room) + '호</b><span class="bmc-name">' + esc(t.name) + '</span>' + (moved ? '<span class="badge gray">퇴실</span>' : '') + '</div>' +
+            sendBadgeHtml(t.id, slog) +
+          '</div>' +
+          '<div class="bmc-bld">' + esc(buildingName(t.buildingId)) + (hasPhone ? ' · ' + esc(t.phone) : ' · <span class="red">연락처 없음</span>') + (slog ? ' · ' + esc(fmtShortDateTime(slog.at)) : '') + '</div>' +
+          '<div class="bmc-grid">' +
+            '<div><span>청구 합계</span><b>' + won(tot) + '원</b></div>' +
+            '<div><span>납부 상태</span><b>' + STATUS_LABEL[st] + '</b></div>' +
+            (useParts.length ? '<div class="bmc-span2"><span>이번 달 사용량</span><b>' + useParts.join(' · ') + '</b></div>' : '') +
+          '</div>' +
+          '<div class="bmc-actions">' +
+            '<button type="button" class="btn sm primary" data-action="preview-bill" data-tid="' + t.id + '" data-ym="' + ym + '">고지서</button>' +
+            '<button type="button" class="btn sm" data-action="send-one" data-tid="' + t.id + '">📤 발송</button>' +
+            '<button type="button" class="btn sm" data-action="copy-link" data-tid="' + t.id + '" data-ym="' + ym + '">링크 복사</button>' +
+            '<button type="button" class="btn sm ghost" data-action="cycle-status" data-tid="' + t.id + '">' + STATUS_LABEL[st] + ' →</button>' +
+          '</div>' +
+        '</div>';
+      }).join('');
+
+      const bar = '<div class="bulk-bar bill-send-bar" id="billSendBar">' +
+        '<label class="check bulk-check"><input type="checkbox" data-bill-select-all aria-label="전체 선택"> 전체 선택</label>' +
+        '<button class="btn sm" type="button" data-action="bill-select-unsent">미발송만 선택</button>' +
+        '<button class="btn sm ghost" type="button" id="billSelClearBtn" data-action="bill-clear-selection" hidden>선택 해제</button>' +
+        '<span class="bulk-count">선택 <b id="billSelCount">' + selCount + '</b> / ' + rows.length + '세대</span>' +
+        '<span class="small muted" id="billSelHint"></span>' +
+        '<span class="send-summary">발송완료 ' + sendStat.sent + ' · 시연 ' + sendStat.demo + ' · 실패 ' + sendStat.fail + ' · 미발송 ' + sendStat.unsent + '</span>' +
+        '<span class="send-mode-pill ' + (sendInfo.live ? 'live' : 'demo') + '" id="billSendModeBadge" title="' + esc(sendInfo.text) + '">' + sendInfo.modeLabel + '</span>' +
+        '<span class="bulk-spacer"></span>' +
+        '<button class="btn sm primary" type="button" id="billBulkSendBtn" data-action="open-send-modal"' + (selCount ? '' : ' disabled') + '>📤 선택 고지서 발송 (<span id="billSendBtnCount">' + selCount + '</span>)</button>' +
+      '</div>';
 
       tableHtml = '<div class="card table-card">' +
         '<div class="billing-table-head">' +
           '<div><h3>세대별 부과 내역 <span class="muted small" style="font-weight:600">· ' + ymLabel(ym) + ' · ' + rows.length + '세대</span></h3></div>' +
           '<span class="small muted">금액은 칸을 눌러 직접 수정 · 납부 상태 버튼을 누르면 미납 → 완납 → 부분납 순으로 바뀝니다</span>' +
         '</div>' +
-        '<div class="table-wrap"><table class="data-table bill-table">' +
-          '<thead><tr>' + (showBld ? '<th>건물</th>' : '') + '<th>호수</th><th>세입자</th>' +
+        bar +
+        '<div class="table-wrap bill-table-wrap"><table class="data-table bill-table">' +
+          '<thead><tr><th class="check-col"><input type="checkbox" class="tenant-check" data-bill-select-all aria-label="전체 선택"></th>' + (showBld ? '<th>건물</th>' : '') + '<th>호수</th><th>세입자</th>' +
             ITEMS.map(function (it) { return '<th class="num">' + it.label + '</th>'; }).join('') +
-            '<th class="num">합계</th><th>납부 상태</th><th>고지서</th></tr></thead>' +
+            '<th class="num">합계</th><th>납부 상태</th><th>발송</th><th>고지서</th></tr></thead>' +
           '<tbody>' + body + '</tbody>' +
           '<tfoot id="billFoot"><tr class="total-row"><td colspan="' + (showBld ? 4 : 3) + '">합계</td>' +
             ITEMS.map(function (it) { return '<td class="num" id="ft-' + it.key + '">' + won(sumItems[it.key]) + '</td>'; }).join('') +
-            '<td class="num" id="ft-total"><b>' + won(grand) + '</b></td><td colspan="2"></td></tr></tfoot>' +
+            '<td class="num" id="ft-total"><b>' + won(grand) + '</b></td><td colspan="3"></td></tr></tfoot>' +
         '</table></div>' +
+        '<div class="bill-cards">' + cards + '</div>' +
       '</div>';
     }
 
@@ -2633,7 +2876,40 @@
       '<div class="stat-strip" id="billingStats">' + billingStatsHTML() + '</div>' +
       allocHtml +
       usageCardHtml +
-      tableHtml;
+      tableHtml +
+      renderSendHistoryHtml();
+  }
+
+  function renderSendHistoryHtml() {
+    const logs = sendLogsOf().slice().reverse();
+    const head = '<div class="send-history-head">' +
+      '<div><h3>📨 발송 이력</h3><p class="sub" style="margin-top:2px">문자·알림톡 발송 기록입니다. 최근 ' + SEND_LOG_LIMIT + '건까지 보관하며, 마지막 발송 상태가 세대별 발송 배지에 표시됩니다.</p></div>' +
+      '<span class="pill blue">최근 ' + logs.length + '건</span>' +
+    '</div>';
+    if (!logs.length) {
+      return '<div class="card send-history-card" id="sendHistoryCard">' + head +
+        '<div class="send-history-empty">아직 발송 이력이 없습니다. 세대를 체크하고 <b>📤 선택 고지서 발송</b>을 눌러 보세요.</div></div>';
+    }
+    const items = logs.map(function (l) {
+      const stLabel = SEND_LOG_STATUS_LABEL[l.status] || l.status;
+      const stCls = SEND_LOG_STATUS_CLASS[l.status] || 'gray';
+      return '<div class="send-log-item" data-log-id="' + esc(l.id || '') + '" data-log-status="' + esc(l.status || '') + '">' +
+        '<div class="sl-main">' +
+          '<b class="sl-who">' + esc(l.building || '') + ' ' + esc(l.room || '') + '호 · ' + esc(l.name || '') + '</b>' +
+          '<span class="badge ' + stCls + '">' + esc(stLabel) + '</span>' +
+          '<span class="sl-time">' + esc(fmtDateTime(l.at)) + '</span>' +
+        '</div>' +
+        '<div class="sl-sub">' +
+          '<span>청구월 ' + esc(ymLabel(l.ym)) + '</span>' +
+          '<span>수신번호 ' + esc(l.phone || '-') + '</span>' +
+          '<span>채널 ' + esc(SEND_CHANNEL_SHORT[l.channel] || l.channel || '-') + '</span>' +
+          '<span>모드 ' + (l.mode === 'demo' ? '시연 모드' : '실발송') + '</span>' +
+        '</div>' +
+        (l.error ? '<div class="sl-err">오류 사유: ' + esc(l.error) + '</div>' : '') +
+      '</div>';
+    }).join('');
+    return '<div class="card send-history-card" id="sendHistoryCard">' + head +
+      '<div class="send-log-list">' + items + '</div></div>';
   }
 
   function billingStatsHTML() {
@@ -2756,6 +3032,7 @@
     const payload = buildBillPayload(tenant, ym);
     const link = buildBillLink(payload);
     const msg = buildBillMessage(payload);
+    const smsHref = buildSmsHref(tenant.phone, msg);
     const wrap = openModal({
       title: buildingName(tenant.buildingId) + ' ' + tenant.room + '호 · ' + ymLabel(ym) + ' 스마트 고지서',
       size: 'preview-modal',
@@ -2764,7 +3041,12 @@
         '<aside class="preview-side">' +
           '<h4>스마트 고지서 발송</h4>' +
           '<p class="sub">종이 고지서 대신 세입자 폰에서 바로 열리는 모바일 고지서입니다. 링크 안에 고지서 내용이 압축되어 들어 있어 서버 없이 열립니다.</p>' +
-          '<button type="button" class="btn primary block" data-pv="copy">① 카톡·문자용 링크 + 안내 문구 복사</button>' +
+          '<button type="button" class="btn primary block" data-pv="send">📤 이 세대에 바로 발송 (문자·알림톡)</button>' +
+          (smsHref
+            ? '<a class="btn block" data-pv="sms" href="' + esc(smsHref) + '">📱 내 폰 문자로 바로 보내기</a>'
+            : '<button type="button" class="btn block" disabled>📱 내 폰 문자로 바로 보내기 (연락처 없음)</button>') +
+          '<div class="pv-divider"><span>또는 직접 복사·저장</span></div>' +
+          '<button type="button" class="btn block" data-pv="copy">① 카톡·문자용 링크 + 안내 문구 복사</button>' +
           '<button type="button" class="btn block" data-pv="png">② 고지서 이미지(PNG) 저장</button>' +
           '<button type="button" class="btn block" data-pv="print">③ 어르신 은행 납부용 인쇄 / PDF 저장</button>' +
           '<a class="btn block ghost" href="' + esc(link) + '" target="_blank" rel="noopener">④ 새 탭에서 스마트 고지서 열기 ↗</a>' +
@@ -2781,6 +3063,10 @@
         '</aside>' +
       '</div>',
       onMount: function (w) {
+        w.querySelector('[data-pv="send"]').addEventListener('click', function () {
+          closeModal(w);
+          openSendModal([tid], ym);
+        });
         w.querySelector('[data-pv="copy"]').addEventListener('click', function () {
           copyText(msg, '카톡·문자용 링크와 안내 문구가 복사되었습니다.');
         });
@@ -2799,6 +3085,190 @@
     if (!tenant || !bill) { showToast('고지서 정보를 찾을 수 없습니다.', 'error'); return; }
     const payload = buildBillPayload(tenant, ym);
     copyText(buildBillMessage(payload), buildingName(tenant.buildingId) + ' ' + tenant.room + '호 카톡·문자용 링크가 복사되었습니다.');
+  }
+
+  /* ============================================================
+     10-B. 발송 확인 모달 · 순차 발송(시연/실발송) · 발송 이력
+     ============================================================ */
+  function sendDelay(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+
+  function openSendModal(tids, ymArg) {
+    const ym = ymArg || ui.billYm || currentYm();
+    const want = {};
+    (Array.isArray(tids) ? tids : [tids]).forEach(function (id) { if (id) want[id] = true; });
+    const tenants = state.tenants.filter(function (t) { return want[t.id] && getBill(ym, t.id); });
+    tenants.sort(function (a, b) {
+      const ka = tenantSortKey(a), kb = tenantSortKey(b);
+      return ka < kb ? -1 : ka > kb ? 1 : 0;
+    });
+    if (!tenants.length) { showToast('발송할 세대를 먼저 선택해 주세요.', 'error'); return null; }
+
+    const targets = tenants.map(function (t) {
+      return { tenant: t, message: buildBillSendMessage(t, ym), hasPhone: !!phoneDigits(t.phone) };
+    });
+    const sendable = targets.filter(function (x) { return x.hasPhone; });
+    const excludedCount = targets.length - sendable.length;
+    const cfg = sendConfigOf();
+    const live = isLiveSendConfig(cfg);
+    const defaultChannel = cfg.channel || 'alimtalk';
+    const first = sendable[0] || targets[0];
+    const pvBytes = smsByteLen(first.message);
+
+    const channelOpts = ['alimtalk', 'lms', 'sms'].map(function (k) {
+      return '<option value="' + k + '"' + (defaultChannel === k ? ' selected' : '') + '>' + esc(SEND_CHANNEL_LABEL[k]) + ' (' + SEND_CHANNEL_SHORT[k] + ')</option>';
+    }).join('');
+
+    const targetList = targets.map(function (x) {
+      const t = x.tenant;
+      return '<div class="send-target-item' + (x.hasPhone ? '' : ' excluded') + '">' +
+        '<div><b>' + esc(t.room) + '호</b> ' + esc(t.name) + ' <span class="muted">· ' + esc(buildingName(t.buildingId)) + '</span></div>' +
+        '<div class="send-target-phone">' + (x.hasPhone ? esc(t.phone) : '<span class="badge red">연락처 없음 · 제외</span>') + '</div>' +
+      '</div>';
+    }).join('');
+
+    const bodyHtml = '' +
+      '<div class="send-mode-banner ' + (live ? 'live' : 'demo') + '" id="sendModeBanner">' +
+        (live
+          ? '📤 <b>실발송 모드</b> — Supabase Edge Function(<code>send-bills</code>)을 거쳐 실제 문자·알림톡이 발송되며 발송 대행사 요금이 부과됩니다.'
+          : '🧪 <b>시연 모드 (실제 발송 안 됨)</b> — 실제 문자·알림톡은 발송되지 않으며, 발송 이력에 <b>시연</b>으로 기록됩니다. 업체 설정의 발송 연동에서 실발송으로 전환할 수 있습니다.') +
+      '</div>' +
+      '<div class="send-sec-title">발송 대상 <span class="muted">(' + targets.length + '세대' + (excludedCount ? ' · 연락처 없음 ' + excludedCount + '세대 자동 제외' : '') + ')</span></div>' +
+      '<div class="send-target-list" id="sendTargetList">' + targetList + '</div>' +
+      (excludedCount ? '<p class="send-exclude-note">⚠️ 연락처가 없는 ' + excludedCount + '세대는 자동으로 제외됩니다. (세입자 · 호실 관리에서 연락처를 입력하세요)</p>' : '') +
+      '<div class="send-sec-title">발송 채널</div>' +
+      '<select class="input" id="sendChannel" aria-label="발송 채널">' + channelOpts + '</select>' +
+      '<div class="send-estimate" id="sendEstimate">' + sendEstimateHtml(defaultChannel, live, sendable.length) + '</div>' +
+      '<div class="send-sec-title">메시지 미리보기</div>' +
+      '<div class="send-preview-box"><pre id="sendPreviewPre">' + esc(first.message) + '</pre></div>' +
+      '<div class="send-preview-meta" id="sendPreviewMeta">미리보기: ' + esc(buildingName(first.tenant.buildingId)) + ' ' + esc(first.tenant.room) + '호 ' + esc(first.tenant.name) + '님 기준 · 세대별 이름·호수·금액이 자동으로 바뀌어 발송됩니다 · ' + first.message.length + '자 / ' + pvBytes + 'byte (SMS 90byte 초과 시 LMS 발송·과금)</div>' +
+      '<div class="send-progress" id="sendProgress" hidden>' +
+        '<div class="progress"><i id="sendProgressBar" style="width:0%"></i></div>' +
+        '<div class="send-progress-text" id="sendProgressText">0 / ' + sendable.length + ' 발송 준비</div>' +
+        '<div class="send-result-list" id="sendResultList"></div>' +
+        '<div class="send-complete" id="sendComplete" hidden></div>' +
+      '</div>';
+
+    const wrap = openModal({
+      title: '📤 스마트 고지서 발송 (' + targets.length + '세대)',
+      size: 'send-modal',
+      bodyHtml: bodyHtml,
+      footerHtml: '<button class="btn ghost" type="button" id="sendCloseBtn" data-close-modal>닫기</button>' +
+        '<button class="btn primary" type="button" id="sendStartBtn"' + (sendable.length ? '' : ' disabled') + '>' +
+          (sendable.length ? '📤 발송 시작 (' + sendable.length + '세대)' : '발송 가능한 세대 없음 (연락처 없음)') +
+        '</button>',
+      onMount: function (w) {
+        const chSel = w.querySelector('#sendChannel');
+        chSel.addEventListener('change', function () {
+          const est = w.querySelector('#sendEstimate');
+          if (est) est.innerHTML = sendEstimateHtml(chSel.value, live, sendable.length);
+        });
+        const startBtn = w.querySelector('#sendStartBtn');
+        startBtn.addEventListener('click', function () {
+          if (!sendable.length) return;
+          runSendFlow(w, {
+            ym: ym, sendable: sendable, excludedCount: excludedCount,
+            channel: chSel.value, live: live, cfg: cfg
+          });
+        });
+      }
+    });
+    return wrap;
+  }
+
+  async function sendOneBill(x, channel, cfg, ym) {
+    const t = x.tenant;
+    try {
+      if (!sb) throw new Error('실발송은 클라우드 로그인 후 사용할 수 있습니다.');
+      const sessRes = await sb.auth.getSession();
+      const token = sessRes && sessRes.data && sessRes.data.session && sessRes.data.session.access_token;
+      if (!token) throw new Error('로그인 세션이 없어 실발송할 수 없습니다. 다시 로그인해 주세요.');
+      const headers = { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token };
+      if (window.VM_CONFIG && window.VM_CONFIG.SUPABASE_ANON_KEY) headers.apikey = window.VM_CONFIG.SUPABASE_ANON_KEY;
+      const res = await fetch(cfg.edgeUrl, {
+        method: 'POST', headers: headers,
+        body: JSON.stringify({
+          companyId: cloud.companyId || '', to: phoneDigits(t.phone), text: x.message, channel: channel,
+          agency: cfg.agency, senderNo: phoneDigits(cfg.senderNo), templateId: cfg.templateId, kakaoPfId: cfg.kakaoPfId,
+          ym: ym, room: t.room, name: t.name, building: buildingName(t.buildingId)
+        })
+      });
+      let data = null;
+      try { data = await res.json(); } catch (e) { data = null; }
+      if (!res.ok || (data && data.ok === false)) {
+        throw new Error((data && (data.error || data.message)) || ('발송 서버 오류 (' + res.status + ')'));
+      }
+      return { status: 'success', error: '', mode: 'live' };
+    } catch (err) {
+      return { status: 'fail', error: String((err && err.message) || err), mode: 'live' };
+    }
+  }
+
+  async function runSendFlow(w, opt) {
+    const ym = opt.ym, list = opt.sendable, channel = opt.channel, live = opt.live, cfg = opt.cfg;
+    const startBtn = w.querySelector('#sendStartBtn');
+    const closeBtn = w.querySelector('#sendCloseBtn');
+    const prog = w.querySelector('#sendProgress');
+    const bar = w.querySelector('#sendProgressBar');
+    const textEl = w.querySelector('#sendProgressText');
+    const resList = w.querySelector('#sendResultList');
+    const doneEl = w.querySelector('#sendComplete');
+    if (startBtn) { startBtn.disabled = true; startBtn.textContent = '발송 중…'; }
+    if (closeBtn) closeBtn.disabled = true;
+    if (prog) prog.hidden = false;
+    if (resList) {
+      resList.innerHTML = list.map(function (x) {
+        const t = x.tenant;
+        return '<div class="send-result-item pending" data-sr-tid="' + esc(t.id) + '">' +
+          '<span>' + esc(t.room) + '호 ' + esc(t.name) + ' <span class="muted">· ' + esc(t.phone) + '</span></span>' +
+          '<span class="sr-status">대기</span></div>';
+      }).join('');
+    }
+
+    const results = [];
+    for (let i = 0; i < list.length; i++) {
+      const x = list[i];
+      const t = x.tenant;
+      const row = resList ? resList.querySelector('[data-sr-tid="' + t.id + '"]') : null;
+      if (row) { row.className = 'send-result-item pending'; row.querySelector('.sr-status').textContent = '발송 중…'; }
+      if (textEl) textEl.textContent = (i + 1) + ' / ' + list.length + ' 발송 중… (' + t.room + '호 ' + t.name + ')';
+      let r;
+      if (!live) {
+        await sendDelay(240);
+        r = { status: 'demo', error: '', mode: 'demo' };
+      } else {
+        r = await sendOneBill(x, channel, cfg, ym);
+      }
+      appendSendLog({
+        id: uid('sl'), at: new Date().toISOString(), ym: ym, tid: t.id,
+        building: buildingName(t.buildingId), room: t.room, name: t.name, phone: t.phone,
+        channel: channel, mode: r.mode || (live ? 'live' : 'demo'), status: r.status, error: r.error || '',
+        bytes: smsByteLen(x.message)
+      });
+      results.push({ tid: t.id, status: r.status, error: r.error || '' });
+      if (row) {
+        row.className = 'send-result-item ' + (r.status === 'success' ? 'success' : r.status === 'demo' ? 'demo' : 'fail');
+        row.querySelector('.sr-status').textContent = (r.status === 'success' ? '성공' : r.status === 'demo' ? '시연' : ('실패' + (r.error ? ': ' + r.error : '')));
+      }
+      if (bar) bar.style.width = Math.round(((i + 1) / list.length) * 100) + '%';
+      if (textEl) textEl.textContent = (i + 1) + ' / ' + list.length + ' 처리 완료';
+      render();
+    }
+
+    const okCnt = results.filter(function (r) { return r.status === 'success' || r.status === 'demo'; }).length;
+    const failCnt = results.filter(function (r) { return r.status === 'fail'; }).length;
+    if (doneEl) {
+      doneEl.hidden = false;
+      doneEl.className = 'send-complete' + (!live ? ' demo' : '') + (failCnt ? ' has-fail' : '');
+      doneEl.innerHTML = (live ? '✅ 발송 완료' : '🧪 시연 발송 완료 (실제 발송 안 됨)') +
+        ' — 성공 <b>' + okCnt + '건</b> · 실패 <b>' + failCnt + '건</b> · 제외 <b>' + opt.excludedCount + '건</b>' +
+        (failCnt ? '<br><span class="small">실패 사유는 아래 결과와 발송 이력에서 확인하세요.</span>' : '');
+    }
+    if (textEl) textEl.textContent = '완료 — ' + list.length + '세대 처리';
+    if (startBtn) { startBtn.disabled = true; startBtn.textContent = '발송 완료 (' + okCnt + '건)'; }
+    if (closeBtn) closeBtn.disabled = false;
+    ui.billSelected = {};
+    render();
+    showToast((live ? '발송 완료' : '시연 발송 완료 (실제 발송 안 됨)') + ' · 성공 ' + okCnt + '건 · 실패 ' + failCnt + '건 · 제외 ' + opt.excludedCount + '건', failCnt ? 'error' : 'success');
   }
 
   /* ============================================================
@@ -5174,9 +5644,11 @@
           '<button type="button" class="btn sm danger-ghost" data-action="cloud-logout">로그아웃</button>') +
         '</div>' +
       '</div>') : '';
+    const sendCard = sendConfigCardHtml();
     return '' +
       '<div class="page-head"><div><h2>업체 설정</h2><p class="sub">고지서와 안내 문자에 표시되는 관리업체 정보, 입금 계좌, 기본 납부기한을 설정합니다. ' + (cloudOn ? '설정은 업체 클라우드 DB에 저장되어 모든 기기에서 동기화됩니다.' : '설정은 이 브라우저에 자동 저장됩니다.') + '</p></div></div>' +
       '<div class="settings-grid">' +
+        '<div class="stack">' +
         '<div class="card">' +
           '<h3>관리업체 정보</h3>' +
           '<div class="form-grid" style="margin-top:14px">' +
@@ -5197,6 +5669,8 @@
             '<label class="form-field span2"><span>입금 안내 문구 (스마트 고지서 하단)</span><input id="setBillMemo" class="input" value="' + esc(s.billMemo) + '" placeholder="예: 입금 시 세입자 성함(호수)으로 입금해 주세요."></label>' +
           '</div>' +
           '<div class="form-actions"><button type="button" class="btn primary" data-action="save-settings">설정 저장</button></div>' +
+        '</div>' +
+        sendCard +
         '</div>' +
         '<div class="stack">' +
           cloudCard +
@@ -5245,6 +5719,100 @@
       '</div>';
   }
 
+  function sendConfigCardHtml() {
+    const cfg = sendConfigOf();
+    const info = sendConfigStatusInfo(cfg);
+    const keySaved = !!cfg.apiKey, secSaved = !!cfg.apiSecret;
+    const agencyOpts = ['solapi', 'aligo'].map(function (k) {
+      return '<option value="' + k + '"' + (cfg.agency === k ? ' selected' : '') + '>' + esc(SEND_AGENCY_LABEL[k]) + '</option>';
+    }).join('');
+    const channelOpts = ['alimtalk', 'lms', 'sms'].map(function (k) {
+      return '<option value="' + k + '"' + (cfg.channel === k ? ' selected' : '') + '>' + esc(SEND_CHANNEL_LABEL[k]) + '</option>';
+    }).join('');
+    return '<div class="card send-config-card" id="sendConfigCard">' +
+      '<div class="card-head">' +
+        '<div><h3>📮 문자 · 알림톡 발송 연동</h3>' +
+        '<p class="sub">관리비 정산 화면에서 세입자에게 스마트 고지서를 문자(LMS/SMS)·카카오 알림톡으로 바로 보낼 때 쓰는 발송 대행사 설정입니다. 시연 모드이면 실제 발송 없이 데모로 동작합니다.</p></div>' +
+        '<span class="pill blue">발송 연동</span>' +
+      '</div>' +
+      '<div class="send-status-strip">' +
+        '<span class="send-mode-pill ' + (info.live ? 'live' : 'demo') + '" id="sendConfigModeBadge">' + info.modeLabel + '</span>' +
+        '<span id="sendConfigStatusText" class="' + (info.ok ? 'ok' : 'warn') + '">' + esc(info.text) + '</span>' +
+      '</div>' +
+      '<div class="form-grid">' +
+        '<label class="form-field"><span>발송 대행사</span><select id="scAgency" class="input">' + agencyOpts + '</select></label>' +
+        '<label class="form-field"><span>발신번호 (대행사 사전 등록 번호)</span><input id="scSenderNo" class="input" value="' + esc(cfg.senderNo) + '" placeholder="예: 02-0000-0000" inputmode="tel"></label>' +
+        '<label class="form-field"><span>API Key (Solapi) / User ID (Aligo)</span><input id="scApiKey" class="input" type="password" autocomplete="off" value="" placeholder="' + (keySaved ? '•••••••• 저장됨 · 변경 시에만 새로 입력' : '대행사에서 발급받은 API Key / User ID') + '" data-saved="' + (keySaved ? '1' : '0') + '">' +
+          '<small class="field-help">' + (keySaved ? '🔒 저장됨 · 화면에 표시하지 않습니다(마스킹).' : '아직 입력되지 않았습니다.') + '</small></label>' +
+        '<label class="form-field"><span>API Secret (Solapi) / API Key (Aligo)</span><input id="scApiSecret" class="input" type="password" autocomplete="off" value="" placeholder="' + (secSaved ? '•••••••• 저장됨 · 변경 시에만 새로 입력' : '대행사에서 발급받은 API Secret / API Key') + '" data-saved="' + (secSaved ? '1' : '0') + '">' +
+          '<small class="field-help">' + (secSaved ? '🔒 저장됨 · 화면에 표시하지 않습니다(마스킹).' : '아직 입력되지 않았습니다.') + '</small></label>' +
+        '<label class="form-field"><span>기본 발송 채널</span><select id="scChannel" class="input">' + channelOpts + '</select></label>' +
+        '<label class="form-field"><span>카카오 알림톡 템플릿 ID (선택)</span><input id="scTemplateId" class="input" value="' + esc(cfg.templateId) + '" placeholder="예: KA01TP… / tpl_code"></label>' +
+        '<label class="form-field"><span>카카오 발신 프로필 ID / 발신키 (선택)</span><input id="scKakaoPfId" class="input" value="' + esc(cfg.kakaoPfId) + '" placeholder="Solapi pfId · Aligo senderkey"></label>' +
+        '<label class="form-field"><span>발송 모드</span><select id="scMode" class="input">' +
+          '<option value="demo"' + (cfg.mode !== 'live' ? ' selected' : '') + '>시연 모드 (기본 · 실제 발송 안 됨)</option>' +
+          '<option value="live"' + (cfg.mode === 'live' ? ' selected' : '') + '>실발송 (Edge Function 경유)</option>' +
+        '</select></label>' +
+        '<label class="form-field span2"><span>Edge Function URL (실발송 프록시)</span><input id="scEdgeUrl" class="input" type="url" value="' + esc(cfg.edgeUrl) + '" placeholder="https://<project-ref>.supabase.co/functions/v1/send-bills">' +
+          '<small class="field-help">브라우저에서 발송 대행사 API를 직접 호출하지 않고 Supabase Edge Function(<code>send-bills</code>)을 거쳐 발송합니다. 실발송 모드에서는 https:// 주소가 필요합니다.</small></label>' +
+      '</div>' +
+      '<p class="send-security-note">🔒 API 키·시크릿은 이 업체 전용 DB(<code>settings_meta</code> · key <code>send_config</code>)에 저장되며 화면에는 마스킹되어 표시됩니다. 발송 요청 본문에 키를 담지 않으며, 실제 운영 시에는 Supabase Edge Function 환경변수(Secrets)에 보관하는 것을 권장합니다.</p>' +
+      '<div class="form-actions">' +
+        ((keySaved || secSaved) ? '<button type="button" class="btn sm ghost" data-action="clear-send-keys" style="margin-right:8px">저장된 API 키 삭제</button>' : '') +
+        '<button type="button" class="btn primary" data-action="save-send-config">발송 연동 설정 저장</button>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function saveSendConfigFromUi() {
+    const g = function (id) { const el = document.getElementById(id); return el ? el.value : ''; };
+    const prev = sendConfigOf();
+    const mode = g('scMode') === 'live' ? 'live' : 'demo';
+    const edgeUrl = g('scEdgeUrl').trim();
+    const senderNo = g('scSenderNo').trim();
+    const apiKeyIn = g('scApiKey');
+    const apiSecretIn = g('scApiSecret');
+    if (mode === 'live') {
+      if (!/^https:\/\//i.test(edgeUrl)) { showToast('실발송 모드에서는 https://로 시작하는 Edge Function URL을 입력해 주세요.', 'error'); return; }
+      if (!senderNo) { showToast('실발송 모드에서는 사전 등록된 발신번호를 입력해 주세요.', 'error'); return; }
+    } else if (senderNo && phoneDigits(senderNo).length < 8) {
+      showToast('발신번호는 숫자 8자리 이상으로 입력해 주세요.', 'error'); return;
+    }
+    if (edgeUrl && !/^https?:\/\//i.test(edgeUrl)) { showToast('Edge Function URL은 https://로 시작해야 합니다.', 'error'); return; }
+    const next = normalizeSendConfig({
+      agency: g('scAgency') === 'aligo' ? 'aligo' : 'solapi',
+      senderNo: senderNo,
+      apiKey: apiKeyIn ? apiKeyIn.trim() : prev.apiKey,
+      apiSecret: apiSecretIn ? apiSecretIn.trim() : prev.apiSecret,
+      channel: g('scChannel'),
+      templateId: g('scTemplateId').trim(),
+      kakaoPfId: g('scKakaoPfId').trim(),
+      mode: mode,
+      edgeUrl: edgeUrl
+    });
+    if (!state.meta) state.meta = {};
+    state.meta.sendConfig = next;
+    save();
+    render();
+    showToast('발송 연동 설정을 저장했습니다.' + (mode === 'live' && isLiveSendConfig(next) ? ' (실발송 모드)' : ' (시연 모드 · 실제 발송 안 됨)'), 'success');
+  }
+
+  function askClearSendKeys() {
+    const prev = sendConfigOf();
+    if (!prev.apiKey && !prev.apiSecret) return;
+    confirmModal({
+      title: '저장된 API 키 삭제',
+      message: '이 업체 DB에 저장된 <b>API Key · API Secret</b>을 삭제할까요?<br>발송 대행사 설정(대행사·발신번호·채널 등)은 그대로 유지됩니다.',
+      okText: '키 삭제', danger: true
+    }).then(function (ok) {
+      if (!ok) return;
+      const next = sendConfigOf(); next.apiKey = ''; next.apiSecret = '';
+      if (!state.meta) state.meta = {};
+      state.meta.sendConfig = next; save(); render();
+      showToast('저장된 API 키를 삭제했습니다.');
+    });
+  }
+
   function saveSettings() {
     const g = function (id) { const el = document.getElementById(id); return el ? el.value : ''; };
     const companyName = g('setCompanyName').trim();
@@ -5278,7 +5846,9 @@
     const hasData = state.tenants.length > 0 || Object.keys(state.bills).length > 0;
     const doIt = function () {
       const keepSettings = state.settings;
+      const keepSendCfg = (state.meta && state.meta.sendConfig) ? normalizeSendConfig(state.meta.sendConfig) : null;
       state = buildSampleState();
+      if (keepSendCfg) state.meta = Object.assign({}, state.meta, { sendConfig: keepSendCfg });
       if (keepSettings && keepSettings.companyName) {
         state.settings.companyName = keepSettings.companyName;
         state.settings.contact = keepSettings.contact;
@@ -5294,6 +5864,7 @@
       ui.tenantBuilding = 'all'; ui.tenantSearch = ''; ui.tenantShowMoved = false; ui.tenantSelected = {};
       ui.billBuilding = state.buildings.length ? state.buildings[0].id : 'all';
       ui.billYm = currentYm();
+      ui.billSelected = {};
       save(); render();
       showToast('샘플 데이터를 불러왔습니다. (가상 건물 2동 · 14세대)', 'success');
     };
@@ -5313,10 +5884,12 @@
       okText: '초기화', danger: true
     }).then(function (ok) {
       if (!ok) return;
-      state = normalizeState({ settings: state.settings, buildings: [], tenants: [], bills: {}, allocations: {}, meta: {} });
+      const keepSendCfg = (state.meta && state.meta.sendConfig) ? normalizeSendConfig(state.meta.sendConfig) : null;
+      state = normalizeState({ settings: state.settings, buildings: [], tenants: [], bills: {}, allocations: {}, meta: keepSendCfg ? { sendConfig: keepSendCfg } : {} });
       cloudAttachMeta();
       ui.tenantBuilding = 'all'; ui.tenantSearch = ''; ui.tenantShowMoved = false; ui.tenantSelected = {};
       ui.billBuilding = 'all'; ui.billYm = currentYm();
+      ui.billSelected = {};
       save(); render();
       showToast('모든 데이터를 초기화했습니다. 이제 내 데이터만으로 시작합니다.');
     });
@@ -6223,6 +6796,37 @@
       case 'copy-link':
         copyBillLink(el.dataset.tid, el.dataset.ym || ui.billYm);
         break;
+      case 'send-one':
+        openSendModal([el.dataset.tid]);
+        break;
+      case 'bill-select-unsent': {
+        const rows = billingRows(ui.billYm, ui.billBuilding);
+        ui.billSelected = {};
+        let n = 0;
+        rows.forEach(function (r) {
+          const s = sendStatusOf(ui.billYm, r.tenant.id);
+          if (s === 'unsent' || s === 'fail') { ui.billSelected[r.tenant.id] = true; n += 1; }
+        });
+        syncBillSelectionUi();
+        showToast(n ? '미발송 ' + n + '세대를 선택했습니다.' : '미발송 세대가 없습니다.');
+        break;
+      }
+      case 'bill-clear-selection':
+        ui.billSelected = {};
+        syncBillSelectionUi();
+        break;
+      case 'open-send-modal': {
+        const ids = billingRows(ui.billYm, ui.billBuilding).filter(function (r) { return ui.billSelected[r.tenant.id]; }).map(function (r) { return r.tenant.id; });
+        if (!ids.length) { showToast('발송할 세대를 먼저 선택해 주세요.', 'error'); break; }
+        openSendModal(ids);
+        break;
+      }
+      case 'save-send-config':
+        saveSendConfigFromUi();
+        break;
+      case 'clear-send-keys':
+        askClearSendKeys();
+        break;
       case 'apply-allocation':
         applyAllocation();
         break;
@@ -6370,12 +6974,28 @@
       refreshBillingSummary();
       return;
     }
+    if (el.matches('[data-bill-check]')) {
+      const id = el.dataset.id;
+      if (!id) return;
+      if (el.checked) ui.billSelected[id] = true; else delete ui.billSelected[id];
+      syncBillSelectionUi();
+      return;
+    }
+    if (el.matches('[data-bill-select-all]')) {
+      const rows = billingRows(ui.billYm, ui.billBuilding);
+      if (el.checked) rows.forEach(function (r) { ui.billSelected[r.tenant.id] = true; });
+      else ui.billSelected = {};
+      syncBillSelectionUi();
+      return;
+    }
     if (el.id === 'billYm') {
+      ui.billSelected = {};
       ui.billYm = el.value || currentYm();
       render();
       return;
     }
     if (el.id === 'billBuilding') {
+      ui.billSelected = {};
       ui.billBuilding = el.value || 'all';
       render();
       return;

@@ -90,6 +90,14 @@
    - **어르신 은행 납부용 큰 글씨 인쇄 고지서**: 입금 은행·계좌번호·예금주·입금자명·청구금액·호실을 큼직하게 출력, 어르신 안내 한 줄 포함
    - 인쇄 하단 **「은행 수납용 OCR · QR 영역」**: 업체 설정에 금융결제원 지로번호(7자리)를 넣으면 지로 OCR 숫자줄(`지로번호 고객조회번호 금액 검증번호`) + 스마트 고지서 QR, 비워 두면 은행 창구 납부용 영수증 박스 + QR + 안내 문구 출력 (로컬 QR 생성: `vendor/qrcode.js`)
    - 세입자 전용 모바일 화면: 청구 총액, 항목별 상세 내역, 납부기한, 입금 계좌 1초 복사 버튼, 관리업체 문의(tel:) 버튼
+9. **관리비 고지서 문자 · 알림톡 직접 발송 (시연 모드 + 실발송 연동 구조)**
+   - `관리비 정산 · 수납` 화면 표 상단 **일괄 발송 작업 바**: `전체 선택` · `미발송만 선택` · `선택 N세대` · `📤 선택 고지서 발송 (N)` 버튼 + `🧪 시연 모드 (실제 발송 안 됨)` 배지
+   - PC 표 · 모바일 카드에 세대별 체크박스와 **발송 상태 배지**(`미발송` / `발송완료` / `시연발송` / `실패`) 표시
+   - **발송 확인 모달**: 대상 목록(호수·이름·전화번호), 연락처 없는 세대 자동 제외 안내, 채널 선택(`알림톡 우선` / `LMS` / `SMS`), 예상 실비 참고(알림톡 약 8원/건 · LMS 약 30원/건 · SMS 약 20원/건, 업체 충전 기준), 수도·전기 사용량과 스마트 고지서 `?bill=` 링크가 들어간 메시지 미리보기, 순차 진행률과 완료 요약(성공/실패/제외 건수)
+   - **발송 이력**: 발송 일시 · 청구월 · 호수/세입자 · 수신번호 · 채널 · 상태(`성공`/`시연`/`실패`) · 오류 사유, 최근 300건 보관. 데모 모드는 `localStorage`, 클라우드 모드는 기존 `settings_meta(key='send_logs')` JSON 배열로 실시간 동기화(DB 스키마 변경 없음)
+   - **개별 고지서 모달**: 기존 링크·문구 복사·PNG·인쇄 옆에 `📤 이 세대에 바로 발송`, `📱 내 폰 문자로 바로 보내기`(`sms:010…?body=…`)
+   - **업체 설정 「📮 문자 · 알림톡 발송 연동」**: 발송 대행사(솔라피/알리고), 발신번호, API Key/Secret(마스킹 저장), 기본 발송 채널, 카카오 템플릿 ID·발신 프로필 ID(선택), 발송 모드(시연/실발송), Edge Function URL → `settings_meta(key='send_config')`에 저장
+   - **실발송 연동 구조**: 브라우저에서 발송 대행사 API를 직접 부르지 않고 Supabase Edge Function `send-bills`(`supabase/functions/send-bills/index.ts`) 프록시로 호출합니다. API 키는 발송 요청 본문에 담지 않으며, 실제 운영 시에는 Edge Function 환경변수(Secrets)에 보관하는 것을 권장합니다. 발송 대행사 가입·충전·발신번호 사전등록·함수 배포 전까지는 기본 **시연 모드**로 동작합니다.
 
 ## v3 추가 기능 — 운영자 콘솔 · 고객센터 · 원격지원
 
@@ -131,6 +139,13 @@
 - `tenants`는 `building_id`(FK) + `building`(건물명), `bills`는 `base_fee/water/electricity/internet/parking/cleaning/etc_fee/paid_amount/status` 로 매핑되며 `(tenant_id, month)` 유니크로 upsert.
 - `allocations`는 `(company_id, month, building_id)` 유니크, `settings_meta(key='settings')`에 납부기한 설정 저장.
 - 데모·백업 JSON의 비-UUID id는 클라우드 복원 시 자동으로 UUID로 재발급·재매핑됩니다.
+- `settings_meta(key='usage')`에 세대별 수도량·전기사용량, `settings_meta(key='send_config')`에 문자·알림톡 발송 연동 설정, `settings_meta(key='send_logs')`에 발송 이력(최근 300건 JSON 배열)을 저장합니다.
+
+### 문자 · 알림톡 실발송 개통 절차 (추후)
+1. 발송 대행사(**솔라피** 또는 **알리고**) 가입·충전 및 **발신번호 사전등록**을 완료합니다.
+2. `supabase functions deploy send-bills --project-ref <project-ref>` 로 Edge Function을 배포하고, `supabase secrets set SOLAPI_API_KEY=… SOLAPI_API_SECRET=…` (또는 `ALIGO_USER_ID=… ALIGO_API_KEY=…`) 로 키를 서버 환경변수에 등록합니다.
+3. 업체 설정 > 「📮 문자 · 알림톡 발송 연동」에서 대행사·발신번호·기본 채널·(알림톡 사용 시) 템플릿 ID·발신 프로필 ID, 발송 모드를 `실발송`, Edge Function URL `https://<project-ref>.supabase.co/functions/v1/send-bills` 를 입력해 저장합니다.
+4. `관리비 정산 · 수납`에서 세대를 체크해 `📤 선택 고지서 발송`으로 실제 발송됩니다. (발송 대행사 계약 전에는 시연 모드로만 동작하며 외부 과금·발송이 없습니다.)
 
 ## 실행
 
@@ -142,6 +157,7 @@ css/style.css         라이트 테마 + 진입 화면·클라우드 UI 스타�
 js/config.js          Supabase URL / 공개 anon 키 (공개 정보만)
 js/app.js             앱 로직 (데이터·정산·고지서·엑셀·OCR·백업·클라우드 동기화)
 supabase/schema.sql   Supabase 테이블·RLS·RPC·Realtime 설정 SQL
+supabase/functions/send-bills/index.ts   문자·알림톡 실발송 Edge Function 템플릿 (솔라피/알리고 · 미배포)
 vendor/supabase.min.js     supabase-js 2.45.4 (Auth·PostgREST·Realtime)
 vendor/xlsx.full.min.js    SheetJS 0.18.5 (엑셀 읽기/쓰기)
 vendor/pako.min.js         pako 2.1.0 (고지서 링크 압축)

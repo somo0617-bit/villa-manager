@@ -1231,3 +1231,124 @@ body.tenant-mode { background: linear-gradient(180deg, #eaf0fa 0%, #f4f7fc 300px
   .ops-main { padding: 16px 14px 50px; }
   .ops-tabs { padding: 10px 12px 0; }
 }
+
+/* ============================================================
+   v4 — 관리비 고지서 문자 · 알림톡 직접 발송
+   (일괄 발송 바 · 발송 상태 배지 · 모바일 카드 · 발송 모달 · 발송 이력 · 발송 연동 설정)
+   ============================================================ */
+.send-mode-pill {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 4px 10px; border-radius: 999px;
+  font-size: 11.5px; font-weight: 800; white-space: nowrap; line-height: 1.4;
+  border: 1px solid transparent;
+}
+.send-mode-pill.demo { background: #eef4ff; color: #1d4ed8; border-color: #c7d8fb; }
+.send-mode-pill.live { background: #e6f6ee; color: #0b6a48; border-color: #bfe5d2; }
+
+.bill-send-bar { gap: 8px; }
+.bill-send-bar .bulk-count { white-space: nowrap; }
+.bill-send-bar .send-summary { font-size: 12px; font-weight: 700; color: var(--text-2); white-space: nowrap; }
+.bill-send-bar .btn.sm { white-space: nowrap; }
+
+.bill-table .check-col, .bill-table th.check-col { width: 36px; padding-left: 14px; padding-right: 4px; text-align: center; }
+.bill-table .room-no { white-space: nowrap; }
+.bill-table td.check-col { padding-left: 14px; padding-right: 4px; }
+.bill-table tbody tr.row-selected > td { background: #eef5ff; }
+.bill-table tbody tr.row-selected:hover > td { background: #e8f1ff; }
+.send-cell { white-space: nowrap; }
+.send-badge { font-size: 11px; }
+.send-when { display: block; font-size: 10.5px; color: var(--muted); margin-top: 2px; font-weight: 600; }
+
+.bill-cards { display: none; }
+.bill-mcard { border-top: 1px solid var(--line-2); padding: 12px 14px; }
+.bill-mcard:first-child { border-top: 0; }
+.bill-mcard.row-selected { background: #f3f8ff; }
+.bill-mcard.muted-row { opacity: .68; }
+.bmc-top { display: flex; align-items: center; gap: 9px; }
+.bmc-title { display: flex; align-items: baseline; gap: 6px; min-width: 0; flex: 1; flex-wrap: wrap; }
+.bmc-room { font-size: 15px; font-weight: 800; color: var(--navy); white-space: nowrap; }
+.bmc-name { font-size: 13.5px; font-weight: 700; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bmc-bld { margin: 5px 0 8px 26px; font-size: 12px; color: var(--text-2); font-weight: 700; word-break: break-all; }
+.bmc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 10px; margin-left: 26px; }
+.bmc-grid > div { min-width: 0; }
+.bmc-grid > div > span { display: block; font-size: 11px; font-weight: 700; color: var(--muted); }
+.bmc-grid > div > b { font-size: 12.5px; font-weight: 700; color: var(--text); }
+.bmc-span2 { grid-column: 1 / -1; }
+.bmc-actions { display: flex; gap: 6px; margin: 10px 0 0 26px; flex-wrap: wrap; }
+.bmc-actions .btn { flex: 1 1 auto; padding: 7px 6px; }
+
+.pv-divider { display: flex; align-items: center; gap: 8px; margin: 12px 0 2px; color: var(--muted); font-size: 11.5px; font-weight: 700; }
+.pv-divider::before, .pv-divider::after { content: ''; flex: 1; height: 1px; background: var(--line-2); }
+
+.send-history-card { margin-top: 14px; padding: 0; overflow: hidden; }
+.send-history-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 14px 18px 10px; flex-wrap: wrap; }
+.send-history-head h3 { font-size: 15px; }
+.send-log-list { max-height: 430px; overflow-y: auto; }
+.send-log-item { padding: 10px 18px; border-top: 1px solid var(--line-2); font-size: 12.5px; }
+.send-log-item:first-child { border-top: 0; }
+.sl-main { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sl-who { font-size: 13px; font-weight: 800; color: var(--navy); }
+.sl-time { color: var(--muted); font-size: 11.5px; margin-left: auto; white-space: nowrap; }
+.sl-sub { display: flex; gap: 4px 12px; flex-wrap: wrap; margin-top: 4px; color: var(--text-2); font-size: 12px; }
+.sl-sub span { white-space: nowrap; }
+.sl-err { margin-top: 4px; color: var(--red); font-size: 12px; font-weight: 700; word-break: break-all; }
+.send-history-empty { padding: 22px 18px; color: var(--muted); font-size: 13px; text-align: center; border-top: 1px solid var(--line-2); }
+
+.modal.send-modal { max-width: 740px; }
+.send-mode-banner { padding: 10px 12px; border-radius: 11px; font-size: 12.5px; font-weight: 700; line-height: 1.55; margin-bottom: 12px; border: 1px solid transparent; }
+.send-mode-banner.demo { background: #eef4ff; color: #1d4ed8; border-color: #c7d8fb; }
+.send-mode-banner.live { background: #e6f6ee; color: #0b6a48; border-color: #bfe5d2; }
+.send-mode-banner code { font-size: 11.5px; background: rgba(255, 255, 255, 0.6); padding: 1px 5px; border-radius: 5px; }
+.send-sec-title { font-size: 12.5px; font-weight: 800; color: var(--navy); margin: 14px 0 6px; }
+.send-sec-title .muted { font-weight: 600; }
+.send-target-list { max-height: 190px; overflow-y: auto; border: 1px solid var(--line-2); border-radius: 11px; background: #f8fafd; }
+.send-target-item { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 12px; border-top: 1px solid var(--line-2); font-size: 12.5px; }
+.send-target-item:first-child { border-top: 0; }
+.send-target-item.excluded { opacity: .68; background: #fff8f8; }
+.send-target-item > div:first-child { min-width: 0; }
+.send-target-phone { white-space: nowrap; font-weight: 700; color: var(--text-2); font-size: 12px; }
+.send-exclude-note { margin-top: 6px; font-size: 12px; color: var(--amber); font-weight: 700; line-height: 1.5; }
+.send-estimate { margin-top: 8px; background: #f7f9fc; border: 1px solid var(--line-2); border-radius: 11px; padding: 10px 12px; font-size: 12.5px; line-height: 1.55; color: var(--text-2); }
+.send-preview-box { border: 1px solid var(--line-2); border-radius: 11px; background: #f8fafd; padding: 10px 12px; max-height: 210px; overflow-y: auto; }
+.send-preview-box pre { white-space: pre-wrap; word-break: break-all; font-family: inherit; font-size: 12.5px; line-height: 1.6; margin: 0; color: var(--text-2); }
+.send-preview-meta { margin-top: 5px; font-size: 11.5px; color: var(--muted); line-height: 1.5; }
+.send-progress { margin-top: 14px; padding: 12px; border: 1px solid var(--line-2); border-radius: 12px; background: #f8fafd; }
+.send-progress[hidden] { display: none; }
+.send-progress .progress { margin-top: 0; }
+.send-progress-text { font-size: 12.5px; font-weight: 800; color: var(--navy); margin-top: 7px; }
+.send-result-list { margin-top: 8px; max-height: 170px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
+.send-result-list:empty { display: none; }
+.send-result-item { display: flex; justify-content: space-between; gap: 8px; align-items: center; font-size: 12.5px; padding: 5px 8px; background: #fff; border: 1px solid var(--line-2); border-radius: 8px; }
+.send-result-item > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.send-result-item .sr-status { font-weight: 800; white-space: nowrap; color: var(--muted); }
+.send-result-item.success .sr-status, .send-result-item.demo .sr-status { color: var(--green); }
+.send-result-item.fail .sr-status { color: var(--red); }
+.send-complete { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: #eaf7f0; color: #0b6a48; font-size: 13px; font-weight: 800; line-height: 1.55; }
+.send-complete.demo { background: #eef4ff; color: #1d4ed8; }
+.send-complete.has-fail { background: #fdecec; color: #a11d1d; }
+
+.send-config-card .send-status-strip { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; padding: 10px 12px; border: 1px solid var(--line-2); background: #f8fafd; border-radius: 11px; font-size: 12.5px; line-height: 1.5; }
+.send-status-strip #sendConfigStatusText.ok { color: var(--text-2); }
+.send-status-strip #sendConfigStatusText.warn { color: var(--amber); font-weight: 700; }
+.send-security-note { margin-top: 12px; font-size: 11.5px; color: var(--muted); line-height: 1.55; background: #f8fafd; border: 1px solid var(--line-2); border-radius: 9px; padding: 9px 11px; }
+.send-config-card .form-actions { align-items: center; }
+.send-config-card code { font-size: 11px; background: #eef2f8; padding: 1px 4px; border-radius: 4px; }
+
+@media (max-width: 760px) {
+  .bill-table-wrap { display: none; }
+  .bill-cards { display: block; }
+}
+@media (max-width: 560px) {
+  .bill-send-bar { padding: 10px 12px; gap: 6px 8px; }
+  .bill-send-bar .bulk-spacer { display: none; }
+  .bill-send-bar .send-summary { flex: 1 1 100%; white-space: normal; }
+  .bill-send-bar .send-mode-pill { white-space: normal; }
+  .bill-send-bar .btn.sm { padding: 6px 10px; }
+  .send-target-item { flex-direction: column; align-items: flex-start; gap: 2px; }
+  .send-target-phone { white-space: normal; }
+  .send-log-item { padding: 10px 14px; }
+  .send-history-head { padding: 12px 14px 8px; }
+  .sl-time { margin-left: 0; flex: 1 1 100%; }
+  .send-config-card .form-actions .btn { flex: 1 1 100%; }
+  .bmc-actions .btn { flex: 1 1 40%; }
+}
