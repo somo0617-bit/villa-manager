@@ -298,6 +298,9 @@
 
     const water = [14000, 16000, 18000, 15000, 17000, 13000, 16000, 15000, 12000, 14000, 13000, 15000, 12000, 14000];
     const electric = [24000, 28000, 21000, 32000, 26000, 23000, 30000, 27000, 19000, 22000, 20000, 25000, 18000, 21000];
+    // 세대별 사용량 예시(㎥ · kWh)
+    const waterUse = [8.4, 10.2, 9.1, 12.5, 7.8, 8.9, 15.3, 11.0, 6.7, 7.4, 8.2, 9.6, 10.8, 7.1];
+    const elecUse = [215, 240, 198, 305, 176, 221, 288, 254, 162, 189, 205, 233, 178, 210];
     // 해오름빌 청소비 총액 80,000원 → 8세대 10,000원씩 / 다온빌리지 30,000원 → 6세대 5,000원씩 (1/N 배분 예시)
     const cleaningShare = [10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 5000, 5000, 5000, 5000, 5000, 5000];
 
@@ -337,7 +340,7 @@
         const tot = Object.keys(items).reduce(function (s, key) { return s + items[key]; }, 0);
         paid = Math.floor(tot / 2 / 1000) * 1000;
       }
-      bills[ym + '|' + t.id] = { items: items, status: status, paid: paid };
+      bills[ym + '|' + t.id] = { items: items, status: status, paid: paid, waterUsage: waterUse[k], elecUsage: elecUse[k] };
     });
 
     const allocations = {};
@@ -413,6 +416,27 @@
     if (bill.status === 'paid') return tot;
     if (bill.status === 'partial') return Math.min(tot, Math.max(0, Number(bill.paid) || 0));
     return 0;
+  }
+
+  /* ---------- 수도 사용량(㎥) · 전기 사용량(kWh) — 선택 입력, 소수점 둘째 자리까지 ---------- */
+  function usageVal(v) {
+    if (v === '' || v == null) return null;
+    const n = Number(v);
+    if (!isFinite(n) || n < 0) return null;
+    return Math.round(n * 100) / 100;
+  }
+  function fmtUsage(v) {
+    const n = usageVal(v);
+    if (n == null) return '';
+    return n.toLocaleString('ko-KR', { maximumFractionDigits: 2 });
+  }
+  function usageMiniHtml(bill) {
+    const wu = usageVal(bill && bill.waterUsage), eu = usageVal(bill && bill.elecUsage);
+    if (wu == null && eu == null) return '';
+    const parts = [];
+    if (wu != null) parts.push('수도 ' + fmtUsage(wu) + '㎥');
+    if (eu != null) parts.push('전기 ' + fmtUsage(eu) + 'kWh');
+    return '<div class="usage-mini">' + parts.join(' · ') + '</div>';
   }
 
   function prevBillItems(tid, ym) {
@@ -518,7 +542,7 @@
     const st = bill ? bill.status : 'unpaid';
     const giro = String(s.giroNo || '').replace(/\D/g, '').slice(0, 7);
     const cnum = giro ? giroCustomerNo(tenant) : '';
-    return {
+    const payload = {
       v: 1,
       ym: ym,
       b: buildingName(tenant.buildingId),
@@ -539,6 +563,11 @@
       cn: cnum,
       gc: giro ? giroCheckDigit(giro, cnum, tot) : ''
     };
+    const wu = bill ? usageVal(bill.waterUsage) : null;
+    const eu = bill ? usageVal(bill.elecUsage) : null;
+    if (wu != null) payload.wu = wu;
+    if (eu != null) payload.eu = eu;
+    return payload;
   }
 
   function bytesToB64url(bytes) {
@@ -594,6 +623,7 @@
     const st = d.st === 'paid' ? 'paid' : d.st === 'partial' ? 'partial' : 'unpaid';
     const due = prettyDue(d.due);
     const dday = dueDdayText(d.due, st);
+    const wu = usageVal(d.wu), eu = usageVal(d.eu);
     const statusText = st === 'paid' ? '납부완료' : st === 'partial' ? ('부분납 ' + won(d.pd) + '원') : '미납';
     const telDigits = String(d.tel || '').replace(/[^\d+]/g, '');
     return '' +
@@ -618,6 +648,13 @@
             ? items.map(function (x) { return '<tr><td>' + esc(x[0]) + '</td><td class="bc-amt">' + won(x[1]) + '원</td></tr>'; }).join('')
             : '<tr><td colspan="2" class="bc-none">청구 내역이 없습니다</td></tr>') +
         '</tbody><tfoot><tr><td>합계</td><td class="bc-amt">' + won(total) + '원</td></tr></tfoot></table>' +
+        ((wu != null || eu != null)
+          ? '<div class="bc-section-title">이번 달 사용량</div>' +
+            '<div class="bc-usage">' +
+              (wu != null ? '<div class="bc-usage-item"><span>수도</span><b>' + fmtUsage(wu) + '<small>㎥</small></b></div>' : '') +
+              (eu != null ? '<div class="bc-usage-item"><span>전기</span><b>' + fmtUsage(eu) + '<small>kWh</small></b></div>' : '') +
+            '</div>'
+          : '') +
         '<div class="bc-bank">' +
           '<div class="bc-bank-info">' +
             '<div class="bc-bank-name">' + esc(d.bn || '입금 계좌') + '</div>' +
@@ -635,9 +672,14 @@
   }
 
   function buildBillMessage(d) {
+    const wu = usageVal(d.wu), eu = usageVal(d.eu);
+    const useParts = [];
+    if (wu != null) useParts.push('수도 ' + fmtUsage(wu) + '㎥');
+    if (eu != null) useParts.push('전기 ' + fmtUsage(eu) + 'kWh');
     return '[' + d.co + '] ' + ymLabel(d.ym) + ' 관리비 고지서가 도착했습니다.\n\n' +
       '■ 대상: ' + d.b + ' ' + d.r + '호 ' + d.n + '님\n' +
       '■ 청구금액: ' + won(d.tot) + '원\n' +
+      (useParts.length ? '■ 사용량: ' + useParts.join(' · ') + '\n' : '') +
       '■ 납부기한: ' + prettyDue(d.due) + '\n' +
       '■ 입금계좌: ' + d.bn + ' ' + d.ba + ' (예금주: ' + d.bh + ')\n\n' +
       '아래 링크를 누르면 모바일 고지서를 바로 확인하실 수 있습니다.\n' +
@@ -747,6 +789,7 @@
     const total = Math.max(0, Number(d.tot) || 0);
     const items = Array.isArray(d.it) ? d.it : [];
     const due = prettyDue(d.due);
+    const wu = usageVal(d.wu), eu = usageVal(d.eu);
     const giro = String(d.gn || '').replace(/\D/g, '');
     const cnum = String(d.cn || '');
     const chk = String(d.gc || '');
@@ -809,6 +852,13 @@
         '<div class="pd-elder">💡 어르신 안내: 입금하실 때 입금자명은 <b>' + esc(depositor) + '</b>으로 적어 주세요. 모르시면 이 종이를 은행 직원에게 그대로 보여 주세요.</div>' +
       '</div>' +
       '<table class="pd-items"><tbody>' + itemRows + '</tbody><tfoot><tr><td>합계</td><td>' + won(total) + '원</td></tr></tfoot></table>' +
+      ((wu != null || eu != null)
+        ? '<div class="pd-usage">' +
+            '<div class="pd-usage-title">이번 달 사용량</div>' +
+            (wu != null ? '<div class="pd-usage-row"><span>수도</span><b>' + fmtUsage(wu) + ' ㎥</b></div>' : '') +
+            (eu != null ? '<div class="pd-usage-row"><span>전기</span><b>' + fmtUsage(eu) + ' kWh</b></div>' : '') +
+          '</div>'
+        : '') +
       '<div class="pd-ocr-zone">' +
         '<div class="pd-ocr-title">은행 수납용 OCR · QR 영역</div>' +
         ocrZone +
@@ -1311,14 +1361,16 @@
       sb.from('tenants').select('*').eq('company_id', cid),
       sb.from('bills').select('*').eq('company_id', cid),
       sb.from('allocations').select('*').eq('company_id', cid),
-      sb.from('settings_meta').select('*').eq('company_id', cid).eq('key', 'settings').maybeSingle()
+      sb.from('settings_meta').select('*').eq('company_id', cid).in('key', ['settings', 'usage'])
     ]);
     for (let i = 0; i < res.length; i++) { if (res[i] && res[i].error) throw res[i].error; }
     if (seq !== cloud.pullSeq) return false;
     if (!res[0].data) throw new Error('업체 정보를 찾을 수 없습니다. (권한이 없거나 삭제된 업체)');
     const co = res[0].data;
     cloud.company = co;
-    const extra = (res[5].data && res[5].data.value) || {};
+    const extra = ((res[5].data || []).find(function (m) { return m.key === 'settings'; }) || {}).value || {};
+    // 수도량·전기사용량은 설비 변경 없이 settings_meta(key='usage') JSON에 저장됩니다.
+    const usageMap = ((res[5].data || []).find(function (m) { return m.key === 'usage'; }) || {}).value || {};
     const settings = {
       companyName: co.name || '',
       contact: co.phone || '',
@@ -1341,13 +1393,16 @@
     });
     const bills = {};
     (res[3].data || []).forEach(function (b) {
+      const u = usageMap[b.month + '|' + b.tenant_id] || {};
       bills[b.month + '|' + b.tenant_id] = {
         items: {
           base: numVal(b.base_fee), water: numVal(b.water), electric: numVal(b.electricity), internet: numVal(b.internet),
           parking: numVal(b.parking), cleaning: numVal(b.cleaning), other: numVal(b.etc_fee)
         },
         status: (b.status === 'paid' || b.status === 'partial') ? b.status : 'unpaid',
-        paid: numVal(b.paid_amount)
+        paid: numVal(b.paid_amount),
+        waterUsage: usageVal(u.w),
+        elecUsage: usageVal(u.e)
       };
     });
     const allocations = {};
@@ -1387,7 +1442,7 @@
   /* 현재 로컬 상태를 DB 행 스냅샷(문자열 해시 역할)으로 변환 */
   function cloudSnapshot(st) {
     const cid = cloud.companyId;
-    const snap = { companies: '', settings: '', buildings: {}, tenants: {}, bills: {}, allocations: {} };
+    const snap = { companies: '', settings: '', buildings: {}, tenants: {}, bills: {}, allocations: {}, usage: '' };
     if (!st) return snap;
     snap.companies = JSON.stringify({
       name: st.settings.companyName || '', phone: st.settings.contact || '',
@@ -1438,6 +1493,16 @@
         units: Number(a.units) || 0, applied_at: a.appliedAt || null
       });
     });
+    // 세대별 수도량·전기사용량 — 기존 bills 스키마를 건드리지 않고 settings_meta(key='usage')에 한 줄 JSON으로 동기화
+    const usageSnap = {};
+    Object.keys(st.bills).sort().forEach(function (k) {
+      const bill = st.bills[k];
+      if (!bill) return;
+      const wu = usageVal(bill.waterUsage), eu = usageVal(bill.elecUsage);
+      if (wu == null && eu == null) return;
+      usageSnap[k] = { w: wu, e: eu };
+    });
+    snap.usage = JSON.stringify(usageSnap);
     return snap;
   }
 
@@ -1503,7 +1568,7 @@
   async function cloudSyncPass() {
     const cid = cloud.companyId;
     const now = cloudSnapshot(state);
-    const prev = cloud.lastSynced || { companies: '', settings: '', buildings: {}, tenants: {}, bills: {}, allocations: {} };
+    const prev = cloud.lastSynced || { companies: '', settings: '', buildings: {}, tenants: {}, bills: {}, allocations: {}, usage: '' };
 
     // 1) 삭제 (하위 → 상위)
     const delBillKeys = Object.keys(prev.bills).filter(function (k) { return !(k in now.bills); });
@@ -1559,6 +1624,10 @@
     }
     if (prev.settings !== now.settings) {
       const r = await sb.from('settings_meta').upsert({ company_id: cid, key: 'settings', value: JSON.parse(now.settings) }, { onConflict: 'company_id,key' });
+      if (r.error) throw r.error;
+    }
+    if (prev.usage !== now.usage) {
+      const r = await sb.from('settings_meta').upsert({ company_id: cid, key: 'usage', value: JSON.parse(now.usage) }, { onConflict: 'company_id,key' });
       if (r.error) throw r.error;
     }
     cloud.lastOwnWriteAt = Date.now();
@@ -2488,7 +2557,7 @@
         return '<tr data-tid="' + t.id + '" class="' + (moved ? 'muted-row' : '') + '">' +
           (showBld ? '<td class="bld-cell">' + buildingCellHtml(t.buildingId) + '</td>' : '') +
           '<td class="room-no">' + esc(t.room) + '호</td>' +
-          '<td><b>' + esc(t.name) + '</b>' + (moved ? ' <span class="badge gray">퇴실</span>' : '') + '</td>' +
+          '<td><b>' + esc(t.name) + '</b>' + (moved ? ' <span class="badge gray">퇴실</span>' : '') + '<div data-usage-mini>' + usageMiniHtml(b) + '</div></td>' +
           ITEMS.map(function (it) {
             return '<td class="num"><input type="number" class="money-input" data-bill-item data-tid="' + t.id + '" data-item="' + it.key + '" min="0" step="1000" value="' + Math.max(0, Number(b.items[it.key]) || 0) + '" aria-label="' + esc(t.name) + ' ' + it.label + '"></td>';
           }).join('') +
@@ -2523,6 +2592,31 @@
       '</div>';
     }
 
+    let usageCardHtml = '';
+    if (rows.length > 0) {
+      usageCardHtml = '<div class="card usage-card">' +
+        '<div class="card-head">' +
+          '<div><h3>💧 수도량 · ⚡ 전기사용량 입력</h3>' +
+          '<p class="sub">세대별 계량기 사용량을 적으면 <b>스마트·인쇄 고지서</b>에 함께 표시됩니다. 비워 두면 숨기며, 소수점 입력도 됩니다(선택).</p></div>' +
+          '<span class="pill blue">' + esc(ymLabel(ym)) + ' · ' + rows.length + '세대</span>' +
+        '</div>' +
+        '<div class="usage-grid">' +
+          rows.map(function (r) {
+            const t = r.tenant, b = r.bill;
+            const moved = t.status === '퇴실';
+            const wu = usageVal(b.waterUsage), eu = usageVal(b.elecUsage);
+            return '<div class="usage-tile' + (moved ? ' muted-row' : '') + '">' +
+              '<div class="usage-who"><b>' + esc(t.room) + '호</b><span>' + esc(t.name) + '</span>' + (showBld ? '<small>' + esc(buildingName(t.buildingId)) + '</small>' : '') + '</div>' +
+              '<div class="usage-fields">' +
+                '<label class="usage-field"><span>수도량</span><div class="usage-input-wrap"><input type="number" inputmode="decimal" class="usage-input" data-usage-field="water" data-tid="' + t.id + '" min="0" step="0.01" placeholder="0" value="' + (wu != null ? wu : '') + '" aria-label="' + esc(t.name) + ' 수도 사용량"><em>㎥</em></div></label>' +
+                '<label class="usage-field"><span>전기</span><div class="usage-input-wrap"><input type="number" inputmode="decimal" class="usage-input" data-usage-field="electric" data-tid="' + t.id + '" min="0" step="0.01" placeholder="0" value="' + (eu != null ? eu : '') + '" aria-label="' + esc(t.name) + ' 전기 사용량"><em>kWh</em></div></label>' +
+              '</div>' +
+            '</div>';
+          }).join('') +
+        '</div>' +
+      '</div>';
+    }
+
     return '' +
       '<div class="page-head">' +
         '<div><h2>관리비 정산 · 수납</h2><p class="sub">공용비 1/N 배분, 호실별 항목 수정, 납부 상태 관리, 스마트 고지서 발송까지 한 화면에서 처리합니다.</p></div>' +
@@ -2538,6 +2632,7 @@
       '</div>' +
       '<div class="stat-strip" id="billingStats">' + billingStatsHTML() + '</div>' +
       allocHtml +
+      usageCardHtml +
       tableHtml;
   }
 
@@ -2583,6 +2678,8 @@
     if (totalCell) totalCell.textContent = won(tot);
     const paidInput = tr.querySelector('[data-bill-paid]');
     if (paidInput) paidInput.setAttribute('max', String(tot));
+    const mini = tr.querySelector('[data-usage-mini]');
+    if (mini) mini.innerHTML = usageMiniHtml(bill);
   }
 
   function cycleStatus(tid) {
@@ -2675,6 +2772,9 @@
           '<div class="pv-info">' +
             '<b>' + esc(payload.n) + '</b> 님 · ' + esc(payload.b) + ' ' + esc(payload.r) + '호<br>' +
             '청구금액 <b>' + won(payload.tot) + '원</b> · 납부기한 <b>' + esc(prettyDue(payload.due)) + '</b><br>' +
+            ((payload.wu != null || payload.eu != null)
+              ? '사용량: ' + (payload.wu != null ? '수도 <b>' + fmtUsage(payload.wu) + '㎥</b>' : '') + (payload.wu != null && payload.eu != null ? ' · ' : '') + (payload.eu != null ? '전기 <b>' + fmtUsage(payload.eu) + 'kWh</b>' : '') + '<br>'
+              : '') +
             '연락처: ' + esc(tenant.phone || '미등록') + '<br>' +
             '<span class="muted">※ 링크는 복사한 시점의 금액으로 고정됩니다. 금액을 수정했다면 링크를 다시 복사해 보내세요.</span>' +
           '</div>' +
@@ -4421,7 +4521,7 @@
     ws1['!cols'] = [{ wch: 14 }, { wch: 24 }, { wch: 8 }, { wch: 12 }, { wch: 16 }, { wch: 12 }, { wch: 10 }, { wch: 12 }, { wch: 13 }, { wch: 13 }, { wch: 8 }, { wch: 24 }];
     window.XLSX.utils.book_append_sheet(wb, ws1, '세입자 목록');
 
-    const bHead = ['청구월', '건물명', '호수', '세입자명'].concat(ITEMS.map(function (i) { return i.label; })).concat(['합계', '납부상태', '납부액']);
+    const bHead = ['청구월', '건물명', '호수', '세입자명', '수도사용량(㎥)', '전기사용량(kWh)'].concat(ITEMS.map(function (i) { return i.label; })).concat(['합계', '납부상태', '납부액']);
     const keys = Object.keys(state.bills).sort(function (a, b) {
       const pa = a.split('|'), pb = b.split('|');
       if (pa[0] !== pb[0]) return pa[0] < pb[0] ? -1 : 1;
@@ -4436,12 +4536,13 @@
       const t = state.tenants.find(function (x) { return x.id === p[1]; });
       if (!t) return;
       const b = state.bills[k];
-      bRows.push([p[0], buildingName(t.buildingId), t.room, t.name]
+      const wu = usageVal(b && b.waterUsage), eu = usageVal(b && b.elecUsage);
+      bRows.push([p[0], buildingName(t.buildingId), t.room, t.name, wu == null ? '' : wu, eu == null ? '' : eu]
         .concat(ITEMS.map(function (it) { return Math.max(0, Number(b.items[it.key]) || 0); }))
         .concat([billTotal(b), STATUS_LABEL[b.status] || b.status, billPaidAmount(b)]));
     });
     const ws2 = window.XLSX.utils.aoa_to_sheet(bRows);
-    ws2['!cols'] = [{ wch: 9 }, { wch: 14 }, { wch: 7 }, { wch: 12 }].concat(ITEMS.map(function () { return { wch: 11 }; })).concat([{ wch: 11 }, { wch: 9 }, { wch: 11 }]);
+    ws2['!cols'] = [{ wch: 9 }, { wch: 14 }, { wch: 7 }, { wch: 12 }, { wch: 14 }, { wch: 15 }].concat(ITEMS.map(function () { return { wch: 11 }; })).concat([{ wch: 11 }, { wch: 9 }, { wch: 11 }]);
     window.XLSX.utils.book_append_sheet(wb, ws2, '관리비 청구내역');
 
     const sRows = [
@@ -6244,6 +6345,18 @@
       save();
       refreshBillingRow(tid);
       refreshBillingSummary();
+      return;
+    }
+    if (el.matches('[data-usage-field]')) {
+      const tid = el.dataset.tid, field = el.dataset.usageField;
+      const bill = getBill(ui.billYm, tid);
+      if (!bill) return;
+      const v = usageVal(el.value);
+      if (field === 'water') bill.waterUsage = v;
+      else if (field === 'electric') bill.elecUsage = v;
+      el.value = v == null ? '' : v;
+      save();
+      refreshBillingRow(tid);
       return;
     }
     if (el.matches('[data-bill-paid]')) {
