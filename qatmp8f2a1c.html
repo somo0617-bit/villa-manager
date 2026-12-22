@@ -20,7 +20,7 @@ document.getElementById('go').addEventListener('click', function () {
   el.value = '';
   if (!v) { out.textContent = 'EMPTY'; return; }
   try {
-    out.textContent = bcrypt.hashSync(v, 10);
+    var B = (typeof bcrypt !== 'undefined') ? bcrypt : (window.dcodeIO && window.dcodeIO.bcrypt); if (!B) { out.textContent = 'NO_BCRYPT'; return; } out.textContent = B.hashSync(v, 10);
   } catch (e) {
     out.textContent = 'ERR ' + e;
   }
